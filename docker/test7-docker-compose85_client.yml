@@ -7,7 +7,7 @@ services:
       dockerfile: Dockerfilephp85
     restart: on-failure
     ports:
-      - "18582:80"
+      - "18585:80"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

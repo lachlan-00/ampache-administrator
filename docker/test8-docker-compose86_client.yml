@@ -1,0 +1,23 @@
+version: '3'
+
+services:
+  test8ampache86_client:
+    build:
+      context: .
+      dockerfile: Dockerfilephp86
+      platforms:
+        - linux/amd64
+    restart: on-failure
+    ports:
+      - "18682:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../release-test/8/php86_client:/var/www/html
+      - ./log:/var/log/ampache
+      - ./media:/media
+      - ./media/art:/mnt/art
+      - ./media/music:/mnt/music
+      - ./media/podcast:/mnt/podcast
+      - ./media/upload:/mnt/upload
+      - ./media/video:/mnt/video

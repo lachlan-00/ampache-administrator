@@ -16,6 +16,7 @@ docker/test/*
 docs/*
 python/.idea/*
 python/docs/*
+python/python3-ampache/
 python/python3-ampache8/
 python/python3-ampache6/
 python/python3-ampache5/
@@ -52,3 +53,5 @@ AmpacheApi-bruno/
 nohup.out
 /Captcha
 node_modules/
+/docker/data/mysql
+docker/data/config/ampache.cfg.php

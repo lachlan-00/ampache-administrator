@@ -5,6 +5,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfilephp85
+      platforms:
+        - linux/amd64
     restart: on-failure
     ports:
       - "18582:80"
