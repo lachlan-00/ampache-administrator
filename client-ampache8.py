@@ -50,8 +50,9 @@ ROOT_ENTRIES = ("admin", "daap", "jellyfin", "oidc", "rest", "server", "upnp", "
 INIT_FIND = r"__DIR__ \. '(?:/\.\.)*/src/Config/"
 
 # collapse /public/, /public/client/ and the /public/client/client/ left behind
-# by earlier double runs onto a single canonical value
-CLIENT_FIND = r"/public/(?:client/)*"
+# by earlier double runs onto a single canonical value; the lookahead leaves
+# the bare '/public/client' form alone (it has no trailing slash to collapse)
+CLIENT_FIND = r"/public/(?:client/)*(?!client')"
 
 # ...except the endpoints that stayed at the web root
 ROOT_RESTORE = r"/public/client/(" + "|".join(ROOT_ENTRIES) + r")/"
