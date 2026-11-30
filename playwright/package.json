@@ -1,0 +1,13 @@
+{
+  "name": "ampache-release-smoke",
+  "version": "1.0.0",
+  "description": "Playwright UI smoke test driven by docker-release-test8.sh",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "postinstall": "playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}

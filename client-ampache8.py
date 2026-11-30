@@ -247,6 +247,8 @@ self_check(TARGET + "/src/Config/Init/InitializationHandlerConfig.php",
            "\\1'client'")
 
 self_check(TARGET + "/src", CLIENT_FIND, "/public/client/")
+# bare '/../public' . $path has no trailing slash for the rule above
+self_check(TARGET + "/src", r"(__DIR__ \. '(?:/\.\.)+/public)(?:/client)?'", "\\1/client'")
 self_check(TARGET + "/src", ROOT_RESTORE, "/public/\\1/")
 self_check(TARGET + "/src", "AmpConfig::get_web_path\\(\\)", "AmpConfig::get_web_path('/client')")
 self_check(TARGET + "/src", DECLARATION_SKIP + "getWebPath\\(\\)", "getWebPath('/client')")

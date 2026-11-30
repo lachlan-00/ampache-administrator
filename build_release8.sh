@@ -6,7 +6,11 @@ CLIENTBRANCH="client8"
 AMPACHEDIR=$PWD
 COMPOSERPATH="/usr/local/bin/composer"
 
-# Ampache 8 requires PHP 8.5+ (composer.json "php": ">=8.5") so there are no 8.2/8.3/8.4 builds.
+# Ampache 8 requires PHP 8.5+ (composer.json "php": ">=8.5"). Builds are produced for each
+# version listed here; the first entry is the one used for the unsuffixed Ampache9-style names.
+PHPVERSIONS="8.5 8.6"
+DEFAULTPHPVER=`echo $PHPVERSIONS | awk '{print $1}'`
+
 ZIPEXCLUDE="--exclude=./config/ampache.cfg.php --exclude=./docker/* --exclude=./node_modules/* --exclude=./.git/* --exclude=./.github/* --exclude=./.tx/* --exclude=./.idea/* --exclude=.gitignore --exclude=.gitattributes --exclude=.scrutinizer.yml --exclude=CNAME --exclude=.codeclimate.yml --exclude=.php* --exclude=.tgitconfig --exclude=.travis.yml"
 # Tracked files that no runtime install needs. These stay in git and are only kept out of the zips,
 # so they are excluded here rather than deleted from the build trees.
@@ -22,6 +26,10 @@ ZIPEXCLUDE="$ZIPEXCLUDE --exclude=./resources/scripts/crawl/* --exclude=./resour
 ZIPEXCLUDE="$ZIPEXCLUDE --exclude=./resources/scripts/xss-probe/*"
 ZIPEXCLUDE="$ZIPEXCLUDE --exclude=./locale/base/*"
 ZIPEXCLUDE="$ZIPEXCLUDE --exclude=AGENTS.md --exclude=CONTRIBUTING.md"
+# Defensive: resources/composer_php*.json/.lock and their update scripts live in this build repo's
+# own resources/ dir (AMPACHEDIR), not in any release tree, so these never actually match - kept here
+# only in case a future change ever copies them into a tree under their pinned-resource names.
+ZIPEXCLUDE="$ZIPEXCLUDE --exclude=composer_php*.json --exclude=composer_php*.lock --exclude=update_composer_php*.sh"
 # prettyPhoto ships its demo gallery images (1.2MB) which nothing in Ampache links to.
 # Leading * (not */) so one pattern matches all three structures: public/lib, lib and public/client/lib.
 ZIPEXCLUDE="$ZIPEXCLUDE --exclude=*lib/modules/prettyphoto/images/fullscreen/*"
@@ -99,9 +107,10 @@ prune_release_tree() {
 # non-compliant one it leaves the tree modified, which is fine: we exit before
 # the zip and the next run starts with `git reset --hard`.
 check_structure() {
-  tree=$1
-  script=$2
-  name=`basename "$tree"`
+  local tree=$1
+  local script=$2
+  local name=`basename "$tree"`
+  local log
 
   cd "$tree" || exit 1
   if ! git diff --quiet HEAD; then
@@ -136,6 +145,53 @@ check_structure() {
 
   cd $AMPACHEDIR
   echo "  structure OK: $name"
+}
+
+# Build one PHP-versioned tree (generic/*, when dir=="generic", gets composer/npm skipped by the caller).
+# If resources/composer_php$PHPVER.json exists it is copied in as composer.json (and its .lock
+# alongside it, if present) so that version builds against a resolution pinned in this repo instead
+# of re-resolving against packagist every run. Falls back to the committer/update split otherwise.
+build_php_tree() {
+  local dir=$1
+  local phpbin=$2
+  local extraclean=$3
+  local composercmd=$4
+  local phpver=$5
+
+  cd $AMPACHEDIR/releases/8/$dir || exit 1
+  eval "rm -rf vendor/* $extraclean"
+
+  local PINNEDJSON="$AMPACHEDIR/resources/composer_php${phpver}.json"
+  local PINNEDLOCK="$AMPACHEDIR/resources/composer_php${phpver}.lock"
+  if [ -f "$PINNEDJSON" ]; then
+    cp -f "$PINNEDJSON" ./composer.json
+    if [ -f "$PINNEDLOCK" ]; then
+      cp -f "$PINNEDLOCK" ./composer.lock
+      composercmd="install"
+    else
+      composercmd="update"
+    fi
+  fi
+
+  $phpbin $COMPOSERPATH $composercmd --no-dev || exit 1
+  npm install || exit 1
+
+  # npm's postinstall (the copy:* scripts pulling bootstrap/tag-it/datetimepicker/etc. out of
+  # node_modules into lib/components) has been seen to fail silently - npm still exits 0 - leaving
+  # the tree to ship with 404s. Derive the components dir from extraclean's first token (its trailing
+  # /* glob stripped) and fail the build if npm install didn't actually populate it, for any version.
+  local COMPONENTSDIR=`echo "$extraclean" | awk '{print $1}' | sed 's#/\*$##'`
+  if [ -z "$(find "$COMPONENTSDIR" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
+    echo "ERROR: $COMPONENTSDIR is empty after npm install in $dir - postinstall likely failed silently"
+    exit 1
+  fi
+
+  npm run build || exit 1
+  npm run minify || exit 1
+  git diff --quiet -- '*jplayer*' || { echo "ERROR: committed jplayer minified files were stale in $dir"; exit 1; }
+  find . -xtype l -exec rm {} \;
+  find . -name "*.map.1" -exec rm {} \;
+  prune_release_tree
 }
 
 if [ ! -d $AMPACHEDIR/ampache-patch8 ]; then
@@ -179,43 +235,58 @@ if [ ! -d $AMPACHEDIR/releases/8/generic_client ]; then
   git clone -b $CLIENTBRANCH https://github.com/ampache/ampache.git generic_client
 fi
 
-if [ ! -d $AMPACHEDIR/releases/8/php85 ]; then
-  git clone -b $RELEASEBRANCH https://github.com/ampache/ampache.git php85
-fi
-if [ ! -f $AMPACHEDIR/releases/8/php85/index.php ]; then
-  rm -rf $AMPACHEDIR/releases/8/php85
-  git clone -b $RELEASEBRANCH https://github.com/ampache/ampache.git php85
-fi
-if [ ! -d $AMPACHEDIR/releases/8/php85_squashed ]; then
-  git clone -b $SQUASHBRANCH https://github.com/ampache/ampache.git php85_squashed
-fi
-if [ ! -f $AMPACHEDIR/releases/8/php85_squashed/index.php ]; then
-  rm -rf $AMPACHEDIR/releases/8/php85_squashed
-  git clone -b $SQUASHBRANCH https://github.com/ampache/ampache.git php85_squashed
-fi
-if [ ! -d $AMPACHEDIR/releases/8/php85_client ]; then
-  git clone -b $CLIENTBRANCH https://github.com/ampache/ampache.git php85_client
-fi
-if [ ! -f $AMPACHEDIR/releases/8/php85_client/index.php ]; then
-  rm -rf $AMPACHEDIR/releases/8/php85_client
-  git clone -b $CLIENTBRANCH https://github.com/ampache/ampache.git php85_client
-fi
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  dir=php$PHPTAG
+
+  if [ ! -d $AMPACHEDIR/releases/8/$dir ]; then
+    git clone -b $RELEASEBRANCH https://github.com/ampache/ampache.git $dir
+  fi
+  if [ ! -f $AMPACHEDIR/releases/8/$dir/index.php ]; then
+    rm -rf $AMPACHEDIR/releases/8/$dir
+    git clone -b $RELEASEBRANCH https://github.com/ampache/ampache.git $dir
+  fi
+  if [ ! -d $AMPACHEDIR/releases/8/${dir}_squashed ]; then
+    git clone -b $SQUASHBRANCH https://github.com/ampache/ampache.git ${dir}_squashed
+  fi
+  if [ ! -f $AMPACHEDIR/releases/8/${dir}_squashed/index.php ]; then
+    rm -rf $AMPACHEDIR/releases/8/${dir}_squashed
+    git clone -b $SQUASHBRANCH https://github.com/ampache/ampache.git ${dir}_squashed
+  fi
+  if [ ! -d $AMPACHEDIR/releases/8/${dir}_client ]; then
+    git clone -b $CLIENTBRANCH https://github.com/ampache/ampache.git ${dir}_client
+  fi
+  if [ ! -f $AMPACHEDIR/releases/8/${dir}_client/index.php ]; then
+    rm -rf $AMPACHEDIR/releases/8/${dir}_client
+    git clone -b $CLIENTBRANCH https://github.com/ampache/ampache.git ${dir}_client
+  fi
+done
 
 # force reset everything
 cd $AMPACHEDIR/releases/8/generic && git fetch origin $RELEASEBRANCH && git checkout -f $RELEASEBRANCH && git reset --hard origin/$RELEASEBRANCH && git pull
 cd $AMPACHEDIR/releases/8/generic_squashed && git fetch origin $SQUASHBRANCH && git checkout -f $SQUASHBRANCH && git reset --hard origin/$SQUASHBRANCH && git pull
 cd $AMPACHEDIR/releases/8/generic_client && git fetch origin $CLIENTBRANCH && git checkout -f $CLIENTBRANCH && git reset --hard origin/$CLIENTBRANCH && git pull
-cd $AMPACHEDIR/releases/8/php85 && git fetch origin $RELEASEBRANCH && git checkout -f $RELEASEBRANCH && git reset --hard origin/$RELEASEBRANCH && git pull
-cd $AMPACHEDIR/releases/8/php85_squashed && git fetch origin $SQUASHBRANCH && git checkout -f $SQUASHBRANCH && git reset --hard origin/$SQUASHBRANCH && git pull
-cd $AMPACHEDIR/releases/8/php85_client && git fetch origin $CLIENTBRANCH && git checkout -f $CLIENTBRANCH && git reset --hard origin/$CLIENTBRANCH && git pull
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  dir=php$PHPTAG
+
+  cd $AMPACHEDIR/releases/8/$dir && git fetch origin $RELEASEBRANCH && git checkout -f $RELEASEBRANCH && git reset --hard origin/$RELEASEBRANCH && git pull
+  cd $AMPACHEDIR/releases/8/${dir}_squashed && git fetch origin $SQUASHBRANCH && git checkout -f $SQUASHBRANCH && git reset --hard origin/$SQUASHBRANCH && git pull
+  cd $AMPACHEDIR/releases/8/${dir}_client && git fetch origin $CLIENTBRANCH && git checkout -f $CLIENTBRANCH && git reset --hard origin/$CLIENTBRANCH && git pull
+done
 
 # verify the derived structures before spending anything on them
 echo
 echo "checking structures against $RELEASEBRANCH"
 check_structure $AMPACHEDIR/releases/8/generic_squashed squash-ampache8.py
 check_structure $AMPACHEDIR/releases/8/generic_client client-ampache8.py
-check_structure $AMPACHEDIR/releases/8/php85_squashed squash-ampache8.py
-check_structure $AMPACHEDIR/releases/8/php85_client client-ampache8.py
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  dir=php$PHPTAG
+  check_structure $AMPACHEDIR/releases/8/${dir}_squashed squash-ampache8.py
+  check_structure $AMPACHEDIR/releases/8/${dir}_client client-ampache8.py
+done
 echo
 
 # GENERIC (No composer packages installed)
@@ -237,68 +308,40 @@ find . -xtype l -exec rm {} \;
 find . -name "*.map.1" -exec rm {} \;
 prune_release_tree
 
-# php 8.5
-cd $AMPACHEDIR/releases/8/php85
-rm -rf vendor/* public/lib/components/*
-php8.5 $COMPOSERPATH install --no-dev || exit 1
-npm install || exit 1
-npm run build || exit 1
-npm run minify || exit 1
-git diff --quiet -- '*jplayer*' || { echo "ERROR: committed jplayer minified files were stale in php85"; exit 1; }
-find . -xtype l -exec rm {} \;
-find . -name "*.map.1" -exec rm {} \;
-prune_release_tree
+# per-PHP-version builds (composer install/update + npm build/minify)
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  dir=php$PHPTAG
+  PHPBIN=php$PHPVER
 
-cd $AMPACHEDIR/releases/8/php85_squashed
-rm -rf vendor/* ./lib/components/* ./docker/
-php8.5 $COMPOSERPATH install --no-dev || exit 1
-npm install || exit 1
-npm run build || exit 1
-npm run minify || exit 1
-git diff --quiet -- '*jplayer*' || { echo "ERROR: committed jplayer minified files were stale in php85_squashed"; exit 1; }
-find . -xtype l -exec rm {} \;
-find . -name "*.map.1" -exec rm {} \;
-prune_release_tree
+  # composer.lock is committed against $DEFAULTPHPVER, so `install` honors it there. Other versions
+  # fall back to `update` to re-resolve a lock that actually supports their PHP version, unless
+  # resources/composer_php$PHPVER.json (+.lock) exists, in which case build_php_tree uses that instead.
+  if [ "$PHPVER" = "$DEFAULTPHPVER" ]; then
+    COMPOSERCMD="install"
+  else
+    COMPOSERCMD="update"
+  fi
 
-cd $AMPACHEDIR/releases/8/php85_client
-rm -rf vendor/* public/client/lib/components/*
-php8.5 $COMPOSERPATH install --no-dev || exit 1
-npm install || exit 1
-npm run build || exit 1
-npm run minify || exit 1
-git diff --quiet -- '*jplayer*' || { echo "ERROR: committed jplayer minified files were stale in php85_client"; exit 1; }
-find . -xtype l -exec rm {} \;
-find . -name "*.map.1" -exec rm {} \;
-prune_release_tree
+  build_php_tree "$dir" "$PHPBIN" "public/lib/components/*" "$COMPOSERCMD" "$PHPVER"
+  build_php_tree "${dir}_squashed" "$PHPBIN" "./lib/components/* ./docker/" "$COMPOSERCMD" "$PHPVER"
+  build_php_tree "${dir}_client" "$PHPBIN" "public/client/lib/components/*" "$COMPOSERCMD" "$PHPVER"
+done
 
 # remove possible old release files before building the new one
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_public.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_public.zip
-fi
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_squashed.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_squashed.zip
-fi
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_client.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_client.zip
-fi
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5.zip
-fi
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_squashed.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_squashed.zip
-fi
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_client.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_client.zip
-fi
+rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_public.zip
+rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_squashed.zip
+rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_client.zip
 # Ampache9 naming (see "Which zip" docs): the default public structure drops the
 # _public and _all markers. Shipped as copies alongside the current names so the
 # 8.x downloads keep working while people move over.
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip
-fi
-if [ -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php8.5.zip ]; then
-  rm $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php8.5.zip
-fi
+rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip
+for PHPVER in $PHPVERSIONS; do
+  rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}.zip
+  rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}_squashed.zip
+  rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}_client.zip
+  rm -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php${PHPVER}.zip
+done
 
 # Build Releases
 
@@ -307,15 +350,20 @@ cd $AMPACHEDIR/releases/8/generic && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDEPUBL
 cd $AMPACHEDIR/releases/8/generic_squashed && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDESQUASHED ./../../ampache-${RELEASEVERSION}_squashed.zip ./
 cd $AMPACHEDIR/releases/8/generic_client && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDEPUBLIC ./../../ampache-${RELEASEVERSION}_client.zip ./
 
-## php 8.5
-cd $AMPACHEDIR/releases/8/php85 && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDEPUBLIC ./../../ampache-${RELEASEVERSION}_all_php8.5.zip ./
-cd $AMPACHEDIR/releases/8/php85_squashed && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDESQUASHED ./../../ampache-${RELEASEVERSION}_all_php8.5_squashed.zip ./
-cd $AMPACHEDIR/releases/8/php85_client && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDEPUBLIC ./../../ampache-${RELEASEVERSION}_all_php8.5_client.zip ./
+## per PHP version
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  dir=php$PHPTAG
 
-## Ampache9 naming for the default public structure. Copies of the zips above, not rebuilds,
-## so the pairs are byte identical and the checksums below match either filename.
-cp $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_public.zip $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip
-cp $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5.zip $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php8.5.zip
+  cd $AMPACHEDIR/releases/8/$dir && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDEPUBLIC ./../../ampache-${RELEASEVERSION}_all_php${PHPVER}.zip ./
+  cd $AMPACHEDIR/releases/8/${dir}_squashed && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDESQUASHED ./../../ampache-${RELEASEVERSION}_all_php${PHPVER}_squashed.zip ./
+  cd $AMPACHEDIR/releases/8/${dir}_client && zip -r -q -u -9 $ZIPEXCLUDE $ZIPEXCLUDEPUBLIC ./../../ampache-${RELEASEVERSION}_all_php${PHPVER}_client.zip ./
+  ## Ampache9 naming for the default public structure. Copies of the zips above, not rebuilds,
+  ## so the pairs are byte identical and the checksums below match either filename.
+  cp $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_public.zip $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip
+  cp $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}.zip $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php${PHPVER}.zip
+done
+
 
 # go back
 cd $AMPACHEDIR
@@ -329,33 +377,39 @@ fi
 if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_client.zip ]; then
   echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_client.zip
 fi
-if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5.zip ]; then
-  echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5.zip
-fi
-if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_squashed.zip ]; then
-  echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_squashed.zip
-fi
-if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_client.zip ]; then
-  echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php8.5_client.zip
-fi
 if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip ]; then
   echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}.zip
 fi
-if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php8.5.zip ]; then
-  echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php8.5.zip
-fi
+for PHPVER in $PHPVERSIONS; do
+  if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php${PHPVER}.zip ]; then
+    echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_php${PHPVER}.zip
+  fi
+  if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}.zip ]; then
+    echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}.zip
+  fi
+  if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}_squashed.zip ]; then
+    echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}_squashed.zip
+  fi
+  if [ ! -f $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}_client.zip ]; then
+    echo "ERROR " $AMPACHEDIR/releases/ampache-${RELEASEVERSION}_all_php${PHPVER}_client.zip
+  fi
+done
 
 cd $AMPACHEDIR/releases
 # echo the version checksum
 echo
 echo "# ${RELEASEVERSION}"
 echo
-echo "php8.5"
-md5sum ./ampache-${RELEASEVERSION}_php8.5.zip
-md5sum ./ampache-${RELEASEVERSION}_all_php8.5.zip
-md5sum ./ampache-${RELEASEVERSION}_all_php8.5_squashed.zip
-md5sum ./ampache-${RELEASEVERSION}_all_php8.5_client.zip
-echo
+
+for PHPVER in $PHPVERSIONS; do
+  echo "php${PHPVER}"
+  md5sum ./ampache-${RELEASEVERSION}_php${PHPVER}.zip
+  md5sum ./ampache-${RELEASEVERSION}_all_php${PHPVER}.zip
+  md5sum ./ampache-${RELEASEVERSION}_all_php${PHPVER}_squashed.zip
+  md5sum ./ampache-${RELEASEVERSION}_all_php${PHPVER}_client.zip
+  echo
+done
+
 echo "**UNSUPPORTED** Code only release. (Requires composer and npm install)"
 md5sum ./ampache-${RELEASEVERSION}.zip
 md5sum ./ampache-${RELEASEVERSION}_public.zip
@@ -366,11 +420,10 @@ echo "## Zip Version information"
 echo
 echo "If you aren't familiar which the project make sure you know [which zip](https://ampache.org/docs/information/which-zip) you need to download."
 echo
-echo "\`ampache-${RELEASEVERSION}.zip\` is a copy of \`ampache-${RELEASEVERSION}_public.zip\` and \`ampache-${RELEASEVERSION}_php8.5.zip\` is a copy of \`ampache-${RELEASEVERSION}_all_php8.5.zip\`."
+echo "\`ampache-${RELEASEVERSION}.zip\` is a copy of \`ampache-${RELEASEVERSION}_public.zip\` and \`ampache-${RELEASEVERSION}_php${DEFAULTPHPVER}.zip\` is a copy of \`ampache-${RELEASEVERSION}_all_php${DEFAULTPHPVER}.zip\`."
 echo
 echo "The shorter names become the default for the public structure in Ampache9; the \`_public\` and \`_all\` names will be kept for the rest of the 8.x series."
 echo
 
 # go home
 cd $AMPACHEDIR
-

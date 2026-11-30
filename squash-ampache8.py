@@ -185,6 +185,8 @@ self_check(TARGET + "/src/Config/Init/InitializationHandlerConfig.php",
            "\\1'squashed'")
 
 self_check(TARGET + "/src", "/public/", "/")
+# bare '/../public' . $path (Ui::get_...) has no trailing slash for the rule above
+self_check(TARGET + "/src", r"(__DIR__ \. '(?:/\.\.)+)/public'", "\\1'")
 
 # ./templates lost a level too. Fix the repo-root paths before dropping
 # "public/", otherwise '/../../public/' has nothing left to match on.

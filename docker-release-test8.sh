@@ -8,11 +8,10 @@ LOCALIP=$(ip addr show | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | grep -v '127.0.0.
 DATABASE="ampachetest8"
 AMPACHEPASSWORD="]@zRGb_Rs2i'XVc"
 
-# Ampache 8 requires PHP 8.5+ (composer.json "php": ">=8.5") and build_release8.sh only produces php8.5
-# zips, so there is one build per structure: public, squashed and client.
-PORTPUBLIC=18580
-PORTSQUASHED=18581
-PORTCLIENT=18582
+# Ampache 8 requires PHP 8.5+ (composer.json "php": ">=8.5"). build_release8.sh produces one set of
+# public/squashed/client zips per version listed here, each tested against its own docker-compose stack.
+# Ports follow 1<PHPTAG>80/81/82 (public/squashed/client), matching the test7 script's convention.
+PHPVERSIONS="8.5 8.6"
 
 if [ ! -f $COMPOSERPATH ]; then
   COMPOSERPATH="$AMPACHEDIR/docker/composer"
@@ -30,9 +29,12 @@ if [ ! $# -eq 0 ]; then
   APIVERSION=$1
 fi
 
-cat /dev/null > $AMPACHEDIR/docker/log/8php85.log
-cat /dev/null > $AMPACHEDIR/docker/log/8php85s.log
-cat /dev/null > $AMPACHEDIR/docker/log/8php85c.log
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}.log
+  cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}s.log
+  cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}c.log
+done
 
 echo "Enter your local database user:"
 read DATABASEUSER
@@ -53,21 +55,25 @@ fi
 # remove the old release
 sudo rm -rf $AMPACHEDIR/release-test/8/php*
 
-# Unpack the three php8.5 release zips, one per structure. Abort rather than test a stale unpack when a zip
-# is missing: the containers would otherwise come up on whatever the previous run left behind, and pass.
-for ZIP in \
-  "ampache-${RELEASEVERSION}_all_php8.5.zip:php85" \
-  "ampache-${RELEASEVERSION}_all_php8.5_squashed.zip:php85_squashed" \
-  "ampache-${RELEASEVERSION}_all_php8.5_client.zip:php85_client"
-do
-  FILE=`echo "$ZIP" | cut -d: -f1`
-  DEST=`echo "$ZIP" | cut -d: -f2`
-  if [ ! -f "$AMPACHEDIR/releases/$FILE" ]; then
-    echo "ERROR: missing release zip $AMPACHEDIR/releases/$FILE"
-    echo "       run ./build_release8.sh $RELEASEVERSION first"
-    exit 1
-  fi
-  unzip -oq "$AMPACHEDIR/releases/$FILE" -d "$AMPACHEDIR/release-test/8/$DEST"
+# Unpack the three release zips per PHP version, one per structure. Abort rather than test a stale unpack
+# when a zip is missing: the containers would otherwise come up on whatever the previous run left behind,
+# and pass.
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for ZIP in \
+    "ampache-${RELEASEVERSION}_all_php${PHPVER}.zip:php${PHPTAG}" \
+    "ampache-${RELEASEVERSION}_all_php${PHPVER}_squashed.zip:php${PHPTAG}_squashed" \
+    "ampache-${RELEASEVERSION}_all_php${PHPVER}_client.zip:php${PHPTAG}_client"
+  do
+    FILE=`echo "$ZIP" | cut -d: -f1`
+    DEST=`echo "$ZIP" | cut -d: -f2`
+    if [ ! -f "$AMPACHEDIR/releases/$FILE" ]; then
+      echo "ERROR: missing release zip $AMPACHEDIR/releases/$FILE"
+      echo "       run ./build_release8.sh $RELEASEVERSION first"
+      exit 1
+    fi
+    unzip -oq "$AMPACHEDIR/releases/$FILE" -d "$AMPACHEDIR/release-test/8/$DEST"
+  done
 done
 
 # reset perms
@@ -78,22 +84,29 @@ sudo chmod -R 775 $AMPACHEDIR/docker/media
 sudo chown -R $UID:33 $AMPACHEDIR/docker/log
 sudo chmod -R 775 $AMPACHEDIR/docker/log
 
-for DEST in php85 php85_squashed php85_client; do
-  sudo chown -R $UID:33 $AMPACHEDIR/release-test/8/$DEST
-  sudo chmod -R 775 $AMPACHEDIR/release-test/8/$DEST
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for DEST in php${PHPTAG} php${PHPTAG}_squashed php${PHPTAG}_client; do
+    sudo chown -R $UID:33 $AMPACHEDIR/release-test/8/$DEST
+    sudo chmod -R 775 $AMPACHEDIR/release-test/8/$DEST
+  done
 done
 
 # ReLaunch all the containers
 
-docker-compose -p "release-test8" \
- -f docker/test8-docker-compose85.yml -f docker/test8-docker-compose85_squashed.yml -f docker/test8-docker-compose85_client.yml \
- up -d --build
+COMPOSEFILES=""
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  COMPOSEFILES="$COMPOSEFILES -f docker/test8-docker-compose${PHPTAG}.yml -f docker/test8-docker-compose${PHPTAG}_squashed.yml -f docker/test8-docker-compose${PHPTAG}_client.yml"
+done
+
+docker-compose -p "release-test8" $COMPOSEFILES up -d --build
 
 # Install DB and add the admin user
 #
-# Each structure gets its own database and its own ampache db user so the three installs cannot see each
-# other's data. The suffix is appended to the whole command (`${INSTALLCOMMAND}85c`) so the trailing
-# `-d $DATABASE` picks it up as well as the `-u` that already carries it inline.
+# Each structure gets its own database and its own ampache db user so they cannot see each other's data.
+# The suffix is appended to the whole command (`${INSTALLCOMMAND}85c`) so the trailing `-d $DATABASE`
+# picks it up as well as the `-u` that already carries it inline.
 
 # public and client keep bin/ at the repo root; squashed lifts the web root, so bin/ sits under public/
 CLICOMMANDROOT="php /var/www/html/bin/cli"
@@ -101,80 +114,92 @@ CLICOMMANDSQUASHED="php /var/www/html/public/bin/cli"
 INSTALLERROOT="php /var/www/html/bin/installer"
 INSTALLERSQUASHED="php /var/www/html/public/bin/installer"
 
-echo "INSTALLING PUBLIC AMPACHE on PHP8.5"
+install_structure() {
+  dbtag=$1
+  container=$2
+  clicmd=$3
+  installer=$4
+  label=$5
 
-INSTALLCOMMAND="$INSTALLERROOT install -f -U $DATABASEUSER -P $DATABASEPASSWORD -H $LOCALIP -u ${DATABASE}85 -p $DATABASE -d $DATABASE"
-docker exec -u root -it release-test8-test8ampache85-1 ${INSTALLCOMMAND}85
-docker exec -u root -it release-test8-test8ampache85-1 $CLICOMMANDROOT admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
-docker exec -u root -it release-test8-test8ampache85-1 $CLICOMMANDROOT admin:updateDatabase -e
+  echo "INSTALLING $label"
+  INSTALLCOMMAND="$installer install -f -U $DATABASEUSER -P $DATABASEPASSWORD -H $LOCALIP -u ${DATABASE}${dbtag} -p $DATABASE -d $DATABASE"
+  docker exec -u root -it $container ${INSTALLCOMMAND}${dbtag}
+  docker exec -u root -it $container $clicmd admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
+  docker exec -u root -it $container $clicmd admin:updateDatabase -e
+}
 
-echo "INSTALLING SQUASHED AMPACHE on PHP8.5"
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
 
-INSTALLCOMMAND="$INSTALLERSQUASHED install -f -U $DATABASEUSER -P $DATABASEPASSWORD -H $LOCALIP -u ${DATABASE}85s -p $DATABASE -d $DATABASE"
-docker exec -u root -it release-test8-test8ampache85_squashed-1 ${INSTALLCOMMAND}85s
-docker exec -u root -it release-test8-test8ampache85_squashed-1 $CLICOMMANDSQUASHED admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
-docker exec -u root -it release-test8-test8ampache85_squashed-1 $CLICOMMANDSQUASHED admin:updateDatabase -e
+  install_structure "$PHPTAG"   "release-test8-test8ampache${PHPTAG}-1"          "$CLICOMMANDROOT"     "$INSTALLERROOT"     "PUBLIC AMPACHE on PHP$PHPVER"
+  install_structure "${PHPTAG}s" "release-test8-test8ampache${PHPTAG}_squashed-1" "$CLICOMMANDSQUASHED" "$INSTALLERSQUASHED" "SQUASHED AMPACHE on PHP$PHPVER"
+  install_structure "${PHPTAG}c" "release-test8-test8ampache${PHPTAG}_client-1"   "$CLICOMMANDROOT"     "$INSTALLERROOT"     "CLIENT AMPACHE on PHP$PHPVER"
+done
 
-echo "INSTALLING CLIENT AMPACHE on PHP8.5"
-
-INSTALLCOMMAND="$INSTALLERROOT install -f -U $DATABASEUSER -P $DATABASEPASSWORD -H $LOCALIP -u ${DATABASE}85c -p $DATABASE -d $DATABASE"
-docker exec -u root -it release-test8-test8ampache85_client-1 ${INSTALLCOMMAND}85c
-docker exec -u root -it release-test8-test8ampache85_client-1 $CLICOMMANDROOT admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
-docker exec -u root -it release-test8-test8ampache85_client-1 $CLICOMMANDROOT admin:updateDatabase -e
-
-# Configure the three installs
+# Configure each install
 #
 # A distinct session_name and log_filename per container keeps them from sharing a session cookie on the
 # same host and keeps their logs apart. The rest switches on the optional features the harness exercises.
 # `api_debug_handler` is deliberately absent from the list: Ampache8 removed the config option entirely.
 
-sed -i "s/session_name = \"ampache\"/session_name = \"8php85\"/g"          $AMPACHEDIR/release-test/8/php85/config/ampache.cfg.php
-sed -i "s/session_name = \"ampache\"/session_name = \"8php85squashed\"/g"  $AMPACHEDIR/release-test/8/php85_squashed/config/ampache.cfg.php
-sed -i "s/session_name = \"ampache\"/session_name = \"8php85client\"/g"    $AMPACHEDIR/release-test/8/php85_client/config/ampache.cfg.php
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
 
-sed -i "s/log_filename = \"%name\.%Y%m%d\.log\"/log_filename = \"8php85.log\"/g"   $AMPACHEDIR/release-test/8/php85/config/ampache.cfg.php
-sed -i "s/log_filename = \"%name\.%Y%m%d\.log\"/log_filename = \"8php85s.log\"/g"  $AMPACHEDIR/release-test/8/php85_squashed/config/ampache.cfg.php
-sed -i "s/log_filename = \"%name\.%Y%m%d\.log\"/log_filename = \"8php85c.log\"/g"  $AMPACHEDIR/release-test/8/php85_client/config/ampache.cfg.php
+  sed -i "s/session_name = \"ampache\"/session_name = \"8php${PHPTAG}\"/g"          $AMPACHEDIR/release-test/8/php${PHPTAG}/config/ampache.cfg.php
+  sed -i "s/session_name = \"ampache\"/session_name = \"8php${PHPTAG}squashed\"/g"  $AMPACHEDIR/release-test/8/php${PHPTAG}_squashed/config/ampache.cfg.php
+  sed -i "s/session_name = \"ampache\"/session_name = \"8php${PHPTAG}client\"/g"    $AMPACHEDIR/release-test/8/php${PHPTAG}_client/config/ampache.cfg.php
 
-for CONFIG in \
-  $AMPACHEDIR/release-test/8/php85/config/ampache.cfg.php \
-  $AMPACHEDIR/release-test/8/php85_squashed/config/ampache.cfg.php \
-  $AMPACHEDIR/release-test/8/php85_client/config/ampache.cfg.php
-do
-  sed -i "s/;allow_public_registration = \"true\"/allow_public_registration = \"true\"/g" $CONFIG
-  sed -i "s/;user_no_email_confirm = \"true\"/user_no_email_confirm = \"true\"/g"         $CONFIG
-  sed -i "s/;captcha_public_reg = \"true\"/captcha_public_reg = \"true\"/g"               $CONFIG
-  sed -i "s/;licensing = \"true\"/licensing = \"true\"/g"                                 $CONFIG
-  sed -i "s/;label = \"true\"/label = \"true\"/g"                                         $CONFIG
-  sed -i "s/;show_similar = \"true\"/show_similar = \"true\"/g"                           $CONFIG
-  sed -i "s/;debug = \"true\"/debug = \"true\"/g"                                         $CONFIG
+  sed -i "s/log_filename = \"%name\.%Y%m%d\.log\"/log_filename = \"8php${PHPTAG}.log\"/g"   $AMPACHEDIR/release-test/8/php${PHPTAG}/config/ampache.cfg.php
+  sed -i "s/log_filename = \"%name\.%Y%m%d\.log\"/log_filename = \"8php${PHPTAG}s.log\"/g"  $AMPACHEDIR/release-test/8/php${PHPTAG}_squashed/config/ampache.cfg.php
+  sed -i "s/log_filename = \"%name\.%Y%m%d\.log\"/log_filename = \"8php${PHPTAG}c.log\"/g"  $AMPACHEDIR/release-test/8/php${PHPTAG}_client/config/ampache.cfg.php
+
+  for CONFIG in \
+    $AMPACHEDIR/release-test/8/php${PHPTAG}/config/ampache.cfg.php \
+    $AMPACHEDIR/release-test/8/php${PHPTAG}_squashed/config/ampache.cfg.php \
+    $AMPACHEDIR/release-test/8/php${PHPTAG}_client/config/ampache.cfg.php
+  do
+    sed -i "s/;allow_public_registration = \"true\"/allow_public_registration = \"true\"/g" $CONFIG
+    sed -i "s/;user_no_email_confirm = \"true\"/user_no_email_confirm = \"true\"/g"         $CONFIG
+    sed -i "s/;captcha_public_reg = \"true\"/captcha_public_reg = \"true\"/g"               $CONFIG
+    sed -i "s/;licensing = \"true\"/licensing = \"true\"/g"                                 $CONFIG
+    sed -i "s/;label = \"true\"/label = \"true\"/g"                                         $CONFIG
+    sed -i "s/;show_similar = \"true\"/show_similar = \"true\"/g"                           $CONFIG
+    sed -i "s/;debug = \"true\"/debug = \"true\"/g"                                         $CONFIG
+  done
 done
 
 # Run the API test harness against each structure
 
-echo
-#release-test8-test8ampache85
-cat /dev/null > $AMPACHEDIR/docker/log/8php85.log
-DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTPUBLIC} $AMPACHEPASSWORD admin)
-echo "Testing $RELEASEVERSION ampache85 - $DEMOPASSWORD -"
-echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD"
-python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD admin 1 $APIVERSION 8
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  PORTPUBLIC=1${PHPTAG}80
+  PORTSQUASHED=1${PHPTAG}81
+  PORTCLIENT=1${PHPTAG}82
 
-echo
-#release-test8-test8ampache85_squashed
-cat /dev/null > $AMPACHEDIR/docker/log/8php85s.log
-DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTSQUASHED} $AMPACHEPASSWORD admin)
-echo "Testing $RELEASEVERSION ampache85_squashed $DEMOPASSWORD"
-echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD"
-python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD admin 1 $APIVERSION 8
+  echo
+  #release-test8-test8ampache$PHPTAG
+  cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}.log
+  DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTPUBLIC} $AMPACHEPASSWORD admin)
+  echo "Testing $RELEASEVERSION php${PHPTAG} - $DEMOPASSWORD -"
+  echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD"
+  python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD admin 1 $APIVERSION 8
 
-echo
-#release-test8-test8ampache85_client
-cat /dev/null > $AMPACHEDIR/docker/log/8php85c.log
-DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTCLIENT} $AMPACHEPASSWORD admin)
-echo "Testing $RELEASEVERSION php85_client $DEMOPASSWORD"
-echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD"
-python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD admin 1 $APIVERSION 8
+  echo
+  #release-test8-test8ampache${PHPTAG}_squashed
+  cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}s.log
+  DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTSQUASHED} $AMPACHEPASSWORD admin)
+  echo "Testing $RELEASEVERSION php${PHPTAG}_squashed $DEMOPASSWORD"
+  echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD"
+  python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD admin 1 $APIVERSION 8
+
+  echo
+  #release-test8-test8ampache${PHPTAG}_client
+  cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}c.log
+  DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTCLIENT} $AMPACHEPASSWORD admin)
+  echo "Testing $RELEASEVERSION php${PHPTAG}_client $DEMOPASSWORD"
+  echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD"
+  python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD admin 1 $APIVERSION 8
+done
 
 # Run the Playwright UI smoke test against each structure
 #
@@ -194,17 +219,24 @@ fi
 
 PLAYWRIGHTFAILS=0
 
-echo
-echo "Testing $RELEASEVERSION ampache85 UI"
-node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTPUBLIC}" php85 admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  PORTPUBLIC=1${PHPTAG}80
+  PORTSQUASHED=1${PHPTAG}81
+  PORTCLIENT=1${PHPTAG}82
 
-echo
-echo "Testing $RELEASEVERSION ampache85_squashed UI"
-node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTSQUASHED}" php85_squashed admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
+  echo
+  echo "Testing $RELEASEVERSION php${PHPTAG} UI"
+  node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTPUBLIC}" php${PHPTAG} admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
 
-echo
-echo "Testing $RELEASEVERSION php85_client UI"
-node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTCLIENT}/client" php85_client admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
+  echo
+  echo "Testing $RELEASEVERSION php${PHPTAG}_squashed UI"
+  node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTSQUASHED}" php${PHPTAG}_squashed admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
+
+  echo
+  echo "Testing $RELEASEVERSION php${PHPTAG}_client UI"
+  node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTCLIENT}/client" php${PHPTAG}_client admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
+done
 
 echo
 echo "PLAYWRIGHT UI SMOKE TEST: $PLAYWRIGHTFAILS structure(s) failed"
@@ -214,12 +246,16 @@ cat $AMPACHEDIR/docker/log/8*.log | grep Error
 
 echo
 echo "DOCKER APACHE ERRORS LOG"
-echo
-echo "test8ampache85"
-docker exec -u root -it release-test8-test8ampache85-1 cat /var/log/apache2/error.log
-echo
-echo "test8ampache85_squashed"
-docker exec -u root -it release-test8-test8ampache85_squashed-1 cat /var/log/apache2/error.log
-echo
-echo "test8ampache85_client"
-docker exec -u root -it release-test8-test8ampache85_client-1 cat /var/log/apache2/error.log
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+
+  echo
+  echo "test8ampache${PHPTAG}"
+  docker exec -u root -it release-test8-test8ampache${PHPTAG}-1 cat /var/log/apache2/error.log
+  echo
+  echo "test8ampache${PHPTAG}_squashed"
+  docker exec -u root -it release-test8-test8ampache${PHPTAG}_squashed-1 cat /var/log/apache2/error.log
+  echo
+  echo "test8ampache${PHPTAG}_client"
+  docker exec -u root -it release-test8-test8ampache${PHPTAG}_client-1 cat /var/log/apache2/error.log
+done
