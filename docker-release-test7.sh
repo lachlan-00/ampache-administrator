@@ -535,24 +535,24 @@ python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18482 $DEMOPASSWORD a
 echo
 #release-test7-test7ampache85
 cat /dev/null > $AMPACHEDIR/docker/log/7php85.log
-DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:18580 $AMPACHEPASSWORD admin)
+DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:18583 $AMPACHEPASSWORD admin)
 echo "Testing $RELEASEVERSION ampache85 - $DEMOPASSWORD -"
-echo "python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18582 $DEMOPASSWORD"
-python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18580 $DEMOPASSWORD admin 1 $APIVERSION
+echo "python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18583 $DEMOPASSWORD"
+python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18583 $DEMOPASSWORD admin 1 $APIVERSION
 echo
 #release-test7-test7ampache85_squashed
 cat /dev/null > $AMPACHEDIR/docker/log/7php85s.log
-DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:18581 $AMPACHEPASSWORD admin)
+DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:18584 $AMPACHEPASSWORD admin)
 echo "Testing $RELEASEVERSION ampache85_squashed $DEMOPASSWORD"
-echo "python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18582 $DEMOPASSWORD"
-python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18581 $DEMOPASSWORD admin 1 $APIVERSION
+echo "python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18584 $DEMOPASSWORD"
+python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18584 $DEMOPASSWORD admin 1 $APIVERSION
 echo
 #release-test7-test7php85_client
 cat /dev/null > $AMPACHEDIR/docker/log/7php85c.log
-DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:18582 $AMPACHEPASSWORD admin)
+DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:18585 $AMPACHEPASSWORD admin)
 echo "Testing $RELEASEVERSION php85_client $DEMOPASSWORD"
-echo "python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18582 $DEMOPASSWORD"
-python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18582 $DEMOPASSWORD admin 1 $APIVERSION
+echo "python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18585 $DEMOPASSWORD"
+python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:18585 $DEMOPASSWORD admin 1 $APIVERSION
 
 
 echo "PRINT ERRORS"
