@@ -1854,7 +1854,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-genres.bru
-        genreid = response[0]["tag"][0]["id"]
+        genreid = response["tag"][0]["id"]
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-tag.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=tag&filter={genreid}&version={api_version}"
