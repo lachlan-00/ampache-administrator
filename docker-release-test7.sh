@@ -470,6 +470,46 @@ sed -i "s/;api_debug_handler = \"true\"/api_debug_handler = \"true\"/g"  $AMPACH
 sed -i "s/;api_debug_handler = \"true\"/api_debug_handler = \"true\"/g"  $AMPACHEDIR/release-test/7/php85_squashed/config/ampache.cfg.php
 sed -i "s/;api_debug_handler = \"true\"/api_debug_handler = \"true\"/g"  $AMPACHEDIR/release-test/7/php85_client/config/ampache.cfg.php
 
+# Point every install at a real mpd so the localplay API methods are exercised, not skipped
+MPDHOST="192.168.1.21"
+MPDPORT=6600
+
+# $1 container, $2 config path (squashed keeps it under public/)
+setup_localplay() {
+  docker exec -u root $1 php -r '
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+    $c = parse_ini_file($argv[3]);
+    if ($c === false) {
+        fwrite(STDERR, "cannot read " . $argv[3] . "\n");
+        exit(1);
+    }
+    $m = new mysqli($c["database_hostname"], $c["database_username"], $c["database_password"], $c["database_name"]);
+    $m->query("DELETE FROM `localplay_mpd`");
+    $s = $m->prepare("INSERT INTO `localplay_mpd` (`name`, `owner`, `host`, `port`, `password`) VALUES (\"release-test\", 1, ?, ?, \"\")");
+    $h = $argv[1]; $p = (int) $argv[2];
+    $s->bind_param("si", $h, $p);
+    $s->execute();
+    $id = $m->insert_id;
+    $m->query("UPDATE `preference` SET `value` = \"mpd\" WHERE `name` = \"localplay_controller\"");
+    $m->query("UPDATE `user_preference` SET `value` = \"mpd\" WHERE `preference` = (SELECT `id` FROM `preference` WHERE `name` = \"localplay_controller\")");
+    // fresh 8 installs ship without mpd_active, so MPD has no active instance to load
+    $m->query("INSERT INTO `preference` (`name`, `value`, `description`, `level`, `type`, `category`, `subcategory`) SELECT \"mpd_active\", \"0\", \"MPD Active Instance\", 25, \"integer\", \"internal\", \"mpd\" FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM `preference` WHERE `name` = \"mpd_active\")");
+    $m->query("INSERT INTO `user_preference` (`user`, `preference`, `name`, `value`) SELECT u.`id`, p.`id`, p.`name`, \"0\" FROM `user` u JOIN `preference` p ON p.`name` = \"mpd_active\" WHERE NOT EXISTS (SELECT 1 FROM `user_preference` up WHERE up.`user` = u.`id` AND up.`preference` = p.`id`)");
+    $m->query("INSERT INTO `user_preference` (`user`, `preference`, `name`, `value`) SELECT -1, p.`id`, p.`name`, \"0\" FROM `preference` p WHERE p.`name` = \"mpd_active\" AND NOT EXISTS (SELECT 1 FROM `user_preference` up WHERE up.`user` = -1 AND up.`preference` = p.`id`)");
+    $m->query("UPDATE `preference` SET `value` = \"$id\" WHERE `name` = \"mpd_active\"");
+    $m->query("UPDATE `user_preference` SET `value` = \"$id\" WHERE `preference` = (SELECT `id` FROM `preference` WHERE `name` = \"mpd_active\")");
+  ' "$MPDHOST" "$MPDPORT" "$2" || {
+    echo "ERROR: localplay setup failed on $1"
+    exit 1
+  }
+}
+
+for PHPTAG in 82 83 84 85; do
+  setup_localplay "release-test7-test7ampache${PHPTAG}-1" /var/www/html/config/ampache.cfg.php
+  setup_localplay "release-test7-test7ampache${PHPTAG}_squashed-1" /var/www/html/public/config/ampache.cfg.php
+  setup_localplay "release-test7-test7ampache${PHPTAG}_client-1" /var/www/html/config/ampache.cfg.php
+done
+
 echo
 #release-test7-test7ampache82
 cat /dev/null > $AMPACHEDIR/docker/log/7php82.log
