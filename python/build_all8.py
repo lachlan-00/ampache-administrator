@@ -31,17 +31,10 @@ try:
         TOKEN = sys.argv[2]
     if 3 < length:
         MYUSERNAME = sys.argv[3]
-    if 4 < length:
-        if sys.argv[4] == '1':
-            ENABLEDEBUG = False
-    if 5 < length:
-        release_version = sys.argv[5]
 except IndexError:
     pass
 
 DEMOUSERTOKEN = 'e131647f22af624963e273c63659da1451d4e7f52442ec5362e660f9628bd2da'
-
-CATALOGACTION = 'add_to_catalog'
 
 EXAMPLEPLAYLISTNAME = urllib.parse.quote_plus('Example Playlist')
 
@@ -91,8 +84,6 @@ try:
                 RUN4 = True
             if argument == '3':
                 RUN3 = True
-            if argument == '3':
-                RUN3 = True
             if argument == 'o':
                 RUNOPENSUBSONIC = True
             if argument == 's':
@@ -123,7 +114,7 @@ class AmpacheRunner:
         self.myusername = MYUSERNAME
         self.localplayenabled = True
         self.musiccatalogid = '1'
-        self.podcastcatalogid = '2'
+        self.podcastcatalogid = '3'
         self.videocatalogid = '3'
         self.artistid = '6'
         self.artistid2 = '2'
@@ -143,6 +134,8 @@ class AmpacheRunner:
         self.musiccatalogpath = urllib.parse.quote_plus('/tmp')
         self.songtodeletename = 'ZZZ_DELETE_ME_TEST_SONG'
         self.songtodeleteid = ''
+        # one disposable song per format so the xml pass is not deleting what the json pass already removed
+        self.songtodeleteids = {'json': '', 'xml': ''}
         self.smartlisttodeletename = urllib.parse.quote_plus('ZZZ_DELETE_ME_TEST_SMARTLIST')
         self.followusername = 'admin'
         self.albumname = urllib.parse.quote_plus('CC 20th Anniversary Open Mix')
@@ -154,6 +147,7 @@ class AmpacheRunner:
         self.lyricssong = urllib.parse.quote_plus('roswell')
         self.songfilepath = urllib.parse.quote_plus('/path/to/song.mp3')
         self.songfolderpath = urllib.parse.quote_plus('/path/to/song/folder')
+        self.skipped = []
 
     @staticmethod
     def parse_response(response, api_format):
@@ -178,6 +172,157 @@ class AmpacheRunner:
         if isinstance(collection, dict):
             return collection
         return collection[0]
+
+    def api_get(self, api_format, api_version, query, label='', save=True):
+        """One call; save=False keeps a setup call out of the saved responses."""
+        api_url = f"{URL}/server/{api_format}.server.php?{query}&version={api_version}"
+        name = re.search(r'[?&]action=([^&]+)', api_url).group(1)
+        if label:
+            name = f"{name} ({label})"
+        if not save:
+            self.ampache_connection.set_debug(False)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, name, self.headers), api_format)
+        if not save:
+            self.ampache_connection.set_debug(True)
+        return response
+
+    @staticmethod
+    def first_id(response, key=''):
+        # json answers a list, a flat object or a keyed list; xml collapses a single item into a dict
+        try:
+            if isinstance(response, list):
+                return response[0]['id']
+            if 'id' in response:
+                return response['id']
+            return AmpacheRunner.first_item(response[key])['id']
+        except (KeyError, IndexError, TypeError):
+            return None
+
+    def synced_episode_id(self, api_format, api_version, create_query):
+        """Create a disposable podcast, sync it and return (podcast id, an episode id); either can be None."""
+        podcast = self.first_id(self.api_get(api_format, api_version, create_query, save=False), 'podcast')
+        if not podcast:
+            return None, None
+        self.api_get(api_format, api_version, f"action=update_podcast&filter={podcast}", save=False)
+        episodes = self.api_get(api_format, api_version, f"action=podcast_episodes&filter={podcast}", save=False)
+        return podcast, self.first_id(episodes, 'podcast_episode')
+
+    def extras_podcast_episode_delete(self, api_format, api_version, create_query, with_podcast_update=False):
+        podcast, episode = self.synced_episode_id(api_format, api_version, create_query)
+        if with_podcast_update and podcast:
+            self.api_get(api_format, api_version, f"action=podcast_update&filter={podcast}")
+        if episode:
+            self.api_get(api_format, api_version, f"action=podcast_episode_delete&filter={episode}")
+        else:
+            self.skip("No synced episode found on disposable podcast, skipping podcast_episode_delete", api_version)
+        if podcast:
+            self.api_get(api_format, api_version, f"action=podcast_delete&filter={podcast}", save=False)
+
+    def extras_podcast_episode_update(self, api_format, api_version, create_query):
+        podcast, episode = self.synced_episode_id(api_format, api_version, create_query)
+        if podcast:
+            self.api_get(api_format, api_version, f"action=update_podcast&filter={podcast}&download=0", "feed only")
+            self.api_get(api_format, api_version, f"action=update_podcast&filter={podcast}&download=1", "download pending")
+        if episode:
+            self.api_get(api_format, api_version, f"action=podcast_episode_update&filter={episode}")
+        else:
+            self.skip("No synced episode found on disposable podcast, skipping podcast_episode_update", api_version)
+        if podcast:
+            self.api_get(api_format, api_version, f"action=podcast_delete&filter={podcast}", save=False)
+
+    def extras_catalogs(self, api_format, api_version):
+        for action, name, label in (('catalog_add', 'ZZZ_DELETE_ME_TEST_CATALOG', ''), ('catalog_create', 'ZZZ_DELETE_ME_TEST_CATALOG2', '')):
+            response = self.api_get(api_format, api_version, f"action={action}&name={name}_{api_format}&path={self.musiccatalogpath}&type=local&media_type=music")
+            catalog = self.first_id(response, 'catalog')
+            if catalog:
+                self.api_get(api_format, api_version, f"action=catalog_delete&filter={catalog}", 'create alias' if action == 'catalog_create' else '')
+            else:
+                self.skip("Not Implemented " + action, api_version)
+
+    def extras_smartlist_delete(self, api_format, api_version):
+        found = self.api_get(api_format, api_version, f"action=smartlists&filter={self.smartlisttodeletename}_{api_format}&exact=1", save=False)
+        smartlist = self.first_id(found, 'playlist')
+        if smartlist:
+            self.api_get(api_format, api_version, f"action=smartlist_delete&filter={smartlist}")
+        else:
+            self.skip("No disposable smartlist found, skipping smartlist_delete", api_version)
+
+    def extras_smartlist_lifecycle(self, api_format, api_version):
+        name = f"ZZZ_DELETE_ME_TEST_SMARTLIST_API_{api_format}"
+        rule = "rule_1=title&rule_1_operator=0&rule_1_input=a"
+        smartlist = self.first_id(self.api_get(api_format, api_version, f"action=smartlist_create&name={name}&type=private&{rule}"), 'playlist')
+        # a rule that does not exist is refused whole, and the name is taken, so neither saves anything
+        self.api_get(api_format, api_version, f"action=smartlist_create&name={name}_bad&rule_1=nosuchrule&rule_1_operator=0&rule_1_input=a", 'error')
+        self.api_get(api_format, api_version, f"action=smartlist_create&name={name}&type=private&{rule}", 'error (duplicate)')
+        if smartlist:
+            self.api_get(api_format, api_version, f"action=smartlist_edit&filter={smartlist}&name={name}_edit&type=public&limit=5&operator=or&rule_1=artist&rule_1_operator=0&rule_1_input=a")
+            self.api_get(api_format, api_version, f"action=smartlist_delete&filter={smartlist}", 'created')
+        else:
+            self.skip("No smartlist created, skipping smartlist_edit and smartlist_delete", api_version)
+
+    def extras_song_delete(self, api_format, api_version):
+        song = self.songtodeleteids[api_format]
+        if song:
+            self.api_get(api_format, api_version, f"action=song_delete&filter={song}")
+        else:
+            self.skip("No disposable song found, skipping song_delete", api_version)
+
+    def extras_preferences(self, api_format, api_version):
+        name = f"temp_pref_{api_format}"
+        self.api_get(api_format, api_version, f"action=preference_create&filter={name}&type=boolean&default=0&category=interface")
+        self.api_get(api_format, api_version, f"action=preference_edit&filter={name}&value=1")
+        self.api_get(api_format, api_version, f"action=preference_delete&filter={name}")
+
+    def rediscover_album(self):
+        # update_from_tags can re-key the album it ran on, so the xml pass needs one that still exists
+        album = self.first_id(self.api_get('json', '6.7.3', 'action=albums&cond=catalog,1&sort=rand&limit=1', save=False), 'album')
+        if album:
+            self.albumid = album
+
+    def extras4(self, api_format, api_version):
+        self.extras_podcast_episode_delete(api_format, api_version, f"action=podcast_create&url={PODCASTFEEDURL}&catalog={self.podcastcatalogid}")
+        self.rediscover_album()
+
+    def extras5(self, api_format, api_version):
+        if self.localplayenabled:
+            self.api_get(api_format, api_version, "action=localplay_songs")
+        self.extras_preferences(api_format, api_version)
+        self.extras_song_delete(api_format, api_version)
+        self.extras_podcast_episode_delete(api_format, api_version, f"action=podcast_create&url={PODCASTFEEDURL}&catalog={self.podcastcatalogid}")
+        self.rediscover_album()
+
+    def extras6(self, api_format, api_version):
+        self.extras_catalogs(api_format, api_version)
+        self.api_get(api_format, api_version, f"action=get_external_metadata&filter={self.songid}&type=song")
+        self.api_get(api_format, api_version, f"action=get_lyrics&filter={self.songid}")
+        if self.localplayenabled:
+            self.api_get(api_format, api_version, "action=localplay_songs")
+        self.api_get(api_format, api_version, "action=lost_password&offset=0&limit=0", 'error')
+        self.api_get(api_format, api_version, f"action=player&filter={self.songid}&type=song")
+        self.extras_smartlist_delete(api_format, api_version)
+        self.extras_song_delete(api_format, api_version)
+        self.extras_podcast_episode_delete(api_format, api_version, f"action=podcast_create&url={PODCASTFEEDURL}&catalog={self.podcastcatalogid}", True)
+        self.rediscover_album()
+
+    def extras8(self, api_format, api_version):
+        # quickconnect is off by default; switch it on only around the two calls
+        self.api_get(api_format, api_version, "action=preference_edit&filter=quickconnect_enable&value=1&all=1", save=False)
+        response = self.api_get(api_format, api_version, f"action=quickconnect_initiate&device_id=python3-ampache-{api_format}&device_name=python3-ampache&client=python3-ampache")
+        secret = response.get('secret') if isinstance(response, dict) else None
+        if secret:
+            self.api_get(api_format, api_version, f"action=quickconnect_status&secret={secret}")
+        else:
+            self.skip("No quickconnect secret returned, skipping quickconnect_status", api_version)
+        self.api_get(api_format, api_version, "action=preference_edit&filter=quickconnect_enable&value=0&all=1", save=False)
+        self.api_get(api_format, api_version, f"action=sonic_match&filter={self.songid}", 'error')
+        self.extras_smartlist_lifecycle(api_format, api_version)
+        self.extras_podcast_episode_update(api_format, api_version, f"action=podcast_create&url={PODCASTFEEDURL}&catalog={self.podcastcatalogid}")
+        self.rediscover_album()
+
+    def skip(self, message, api_version):
+        # a flow that could not run is reported at the end instead of scrolling past
+        print(message + " " + api_version)
+        self.skipped.append((api_version, message))
 
     def run_all(self):
         # delete of check things to make sure we only get correct values
@@ -205,6 +350,14 @@ class AmpacheRunner:
 
         # any post completion settings or dfaults to restore
         self.cleanup()
+
+        if self.skipped:
+            print("\nSKIPPED FLOWS (" + str(len(self.skipped)) + "):")
+            for version, message in self.skipped:
+                print("  " + version + " " + message)
+        # api3-5 lack some features on purpose; a skip on a current version is a harness gap
+        if any(version.startswith(('6.', '8.')) for version, _ in self.skipped):
+            sys.exit("a current api version skipped a flow, see SKIPPED FLOWS above")
 
     def setup_ampache(self):
         self.ampache_connection.set_debug(True)
@@ -315,6 +468,8 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=songs&version={api_version}&sort=rand"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         try:
+            # the disposable songs are deleted by song_delete, so a random pick must never be one of them
+            response['song'] = [x for x in response['song'] if not str(x.get('title', '')).startswith('ZZZ_DELETE_ME')]
             self.songid = response['song'][0]['id']
             self.songid2 = response['song'][1]['id']
             self.songfilepath = urllib.parse.quote_plus(response['song'][0]['filename'])
@@ -325,7 +480,7 @@ class AmpacheRunner:
         except (KeyError, IndexError, TypeError):
             pass
 
-        api_url = f"{URL}/server/{api_format}.server.php?action=albums&version={api_version}&sort=rand"
+        api_url = f"{URL}/server/{api_format}.server.php?action=albums&version={api_version}&cond=catalog,1&sort=rand"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         try:
             self.albumid = response['album'][0]['id']
@@ -346,6 +501,14 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         try:
             self.songtodeleteid = response['song'][0]['id']
+            self.songtodeleteids['json'] = self.songtodeleteid
+        except (KeyError, IndexError, TypeError):
+            pass
+
+        api_url = f"{URL}/server/{api_format}.server.php?action=songs&filter={self.songtodeletename}_xml&exact=1&version={api_version}"
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
+        try:
+            self.songtodeleteids['xml'] = response['song'][0]['id']
         except (KeyError, IndexError, TypeError):
             pass
 
@@ -477,7 +640,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/bookmark/xml-bookmark_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response["id"]
 
@@ -512,7 +675,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/live_stream/xml-live_stream_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response["id"]
 
@@ -549,7 +712,7 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/playlist/xml-playlist_add_song.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_add_song&song={self.songid}&filter={createdplaylist}&check=1&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (check)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/playlist/xml-playlist_edit.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_edit&filter={createdplaylist}&name={EXAMPLEPLAYLISTNAME}_{api_format}&type=public&version={api_version}"
@@ -573,7 +736,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/podcast/xml-podcast_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response['id']
 
@@ -598,7 +761,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/share/xml-share_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response["id"]
 
@@ -617,7 +780,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/user/xml-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -661,7 +824,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=register&username={REGISTERUSERNAME}_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_{api_format}@email.com&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/create/user/xml-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -871,14 +1034,14 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-followers.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (empty)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (empty)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-friends_timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=friends_timeline&limit=4&since=0&version={api_version}"
@@ -1157,7 +1320,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-live_streams.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["id"]
 
@@ -1171,7 +1334,7 @@ class AmpacheRunner:
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-localplay.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=localplay&command=status&version={api_version}"
-            response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (status)", self.headers), api_format)
+            response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (status error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-democratic.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=democratic&method=playlist&version={api_version}"
@@ -1183,8 +1346,8 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=democratic&method=vote&oid={self.songid}&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (vote)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-democratic.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=democratic&method=vote&oid={self.songid}&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
+        api_url = f"{URL}/server/{api_format}.server.php?action=democratic&method=devote&oid={self.songid}&version={api_version}"
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (devote)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-playlist_generate.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_generate&mode=random&format=id&offset=0&limit=4&version={api_version}"
@@ -1214,7 +1377,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-podcast_episodes.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -1286,14 +1449,14 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-stats.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=album&filter=newest&offset=0&limit=2&username=user&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (album)", self.headers), api_format)
+        api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=newest&offset=0&limit=2&username=user&version={api_version}"
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (newest)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-stats.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=artist&filter=newest&offset=0&limit=2&username=user&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (artist)", self.headers), api_format)
+        api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=highest&offset=0&limit=2&username=user&version={api_version}"
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (highest)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-stats.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=song&filter=newest&offset=0&limit=2&username=user&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song)", self.headers), api_format)
+        api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=frequent&offset=0&limit=2&username=user&version={api_version}"
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (frequent)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-system_preferences.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preferences&version={api_version}"
@@ -1303,9 +1466,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -1340,7 +1500,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-user.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=user&username=missing_user&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (empty)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache3/xml/xml-user.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=user&username=otheruser&version={api_version}"
@@ -1436,7 +1596,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/create/bookmark/json-bookmark_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response['id']
 
@@ -1471,7 +1631,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/create/live_stream/json-live_stream_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response['id']
 
@@ -1532,7 +1692,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/create/podcast/json-podcast_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response[0]['id']
 
@@ -1557,7 +1717,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/create/share/json-share_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response[0]['id']
 
@@ -1577,7 +1737,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/create/user/json-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -1622,7 +1782,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/create/user/json-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -1831,14 +1991,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-friends_timeline.bru
@@ -1983,14 +2143,14 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=live_stream&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (live_stream)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (live_stream error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=playlist&include=0&offset=0&limit=4&version={api_version}"
@@ -2023,10 +2183,10 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=video&include=0&offset=0&limit=4&version={api_version}"
@@ -2118,7 +2278,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-live_streams.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["live_stream"][0]["id"]
 
@@ -2175,10 +2335,11 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-podcast_episodes.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented podcast_episodes " + api_version)
-        elif not 'podcast_episode' in response:
+            self.skip("Not Implemented podcast_episodes", api_version)
+        elif isinstance(response, dict) and 'podcast_episode' not in response:
             pass
         else:
+            # api4 json answers a bare list of episodes
             podcastepisodeid = response[0]["id"]
 
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-podcast_episode.bru
@@ -2264,9 +2425,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/json/json-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -2327,6 +2485,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=videos&offset=0&limit=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
+        self.extras4(api_format, api_version)
         self.self_check(docpath, URL)
 
         api_format = 'xml'
@@ -2393,7 +2552,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/create/bookmark/xml-bookmark_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response["id"]
 
@@ -2428,7 +2587,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/create/live_stream/xml-live_stream_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response["id"]
 
@@ -2489,7 +2648,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/create/podcast/xml-podcast_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response["podcast"]['id']
 
@@ -2514,7 +2673,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/create/share/xml-share_create.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response["share"]["id"]
 
@@ -2533,7 +2692,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/create/user/xml-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -2577,7 +2736,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=register&username={REGISTERUSERNAME}_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_{api_format}@email.com&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/create/user/xml-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -2786,14 +2945,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-friends_timeline.bru
@@ -2938,14 +3097,14 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=live_stream&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (live_stream)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (live_stream error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=playlist&include=0&offset=0&limit=4&version={api_version}"
@@ -2978,10 +3137,10 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=video&include=0&offset=0&limit=4&version={api_version}"
@@ -3073,7 +3232,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-live_streams.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["id"]
 
@@ -3130,7 +3289,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-podcast_episodes.bru
         if 'error' in response and response["error"]["code"] == "405":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -3219,9 +3378,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache4/xml/xml-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -3282,6 +3438,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=videos&offset=0&limit=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
+        self.extras4(api_format, api_version)
         self.self_check(docpath, URL)
 
     def ampache5(self):
@@ -3352,7 +3509,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/create/bookmark/json-bookmark_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response["bookmark"][0]['id']
 
@@ -3387,7 +3544,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/create/live_stream/json-live_stream_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response['id']
 
@@ -3448,7 +3605,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/create/podcast/json-podcast_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response['id']
 
@@ -3473,7 +3630,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/create/share/json-share_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response['id']
 
@@ -3492,7 +3649,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/create/user/json-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -3536,7 +3693,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=register&username={REGISTERUSERNAME}_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_{api_format}@email.com&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/create/user/json-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -3745,14 +3902,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-friends_timeline.bru
@@ -3897,10 +4054,10 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=live_stream&include=0&offset=0&limit=4&version={api_version}"
@@ -3937,10 +4094,10 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=video&include=0&offset=0&limit=4&version={api_version}"
@@ -4032,7 +4189,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-live_streams.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["live_stream"][0]["id"]
 
@@ -4089,7 +4246,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-podcast_episodes.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -4178,9 +4335,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/json/json-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -4241,6 +4395,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=videos&offset=0&limit=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
+        self.extras5(api_format, api_version)
         self.self_check(docpath, URL)
 
         api_format = 'xml'
@@ -4307,7 +4462,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/create/bookmark/xml-bookmark_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response["bookmark"]["id"]
 
@@ -4342,7 +4497,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/create/live_stream/xml-live_stream_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response["id"]
 
@@ -4403,7 +4558,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/create/podcast/xml-podcast_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response["podcast"]['id']
 
@@ -4428,7 +4583,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/create/share/xml-share_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response["share"]["id"]
 
@@ -4447,7 +4602,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/create/user/xml-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -4491,7 +4646,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=register&username={REGISTERUSERNAME}_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_{api_format}@email.com&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/create/user/xml-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -4700,14 +4855,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-friends_timeline.bru
@@ -4852,10 +5007,10 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=catalog&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (catalog with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=live_stream&include=0&offset=0&limit=4&version={api_version}"
@@ -4892,10 +5047,10 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=0&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist error)", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=song_artist&include=1&offset=0&limit=4&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include)", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (song_artist with include error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-get_indexes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=get_indexes&type=video&include=0&offset=0&limit=4&version={api_version}"
@@ -4987,7 +5142,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-live_streams.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["live_stream"][0]["id"]
 
@@ -5044,7 +5199,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-podcast_episodes.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -5133,9 +5288,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache5/xml/xml-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -5196,6 +5348,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=videos&offset=0&limit=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
+        self.extras5(api_format, api_version)
         self.self_check(docpath, URL)
 
     def ampache6(self):
@@ -5341,7 +5494,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented preference_create " + api_version)
+            self.skip("Not Implemented preference_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/preference/json-preference_edit.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=preference_edit&filter=temp_pref_{api_format}&value=1&version={api_version}"
@@ -5357,7 +5510,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/bookmark/json-bookmark_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response['id']
 
@@ -5392,7 +5545,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/live_stream/json-live_stream_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response['id']
 
@@ -5453,7 +5606,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/podcast/json-podcast_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response['id']
 
@@ -5478,7 +5631,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/share/json-share_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response['id']
 
@@ -5498,7 +5651,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/user/json-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -5543,7 +5696,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/user/json-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -5752,14 +5905,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-friends_timeline.bru
@@ -6039,7 +6192,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-live_streams.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["live_stream"][0]["id"]
 
@@ -6108,7 +6261,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-podcast_episodes.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -6197,9 +6350,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/json-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -6260,6 +6410,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=videos&offset=0&limit=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
+        self.extras6(api_format, api_version)
         self.self_check(docpath, URL)
 
         api_format = 'xml'
@@ -6385,7 +6536,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented preference_create " + api_version)
+            self.skip("Not Implemented preference_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/json/create/preference/json-preference_edit.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=preference_edit&filter=temp_pref_{api_format}&value=1&version={api_version}"
@@ -6401,7 +6552,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/create/bookmark/xml-bookmark_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response["bookmark"]["id"]
 
@@ -6436,7 +6587,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/create/live_stream/xml-live_stream_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response["live_stream"]["id"]
 
@@ -6497,7 +6648,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/create/podcast/xml-podcast_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response["podcast"]['id']
 
@@ -6522,7 +6673,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/create/share/xml-share_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response["share"]["id"]
 
@@ -6545,7 +6696,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/create/user/xml-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335369e52058b5d432a5e1b40440663bd97e86d9a796899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -6589,7 +6740,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=register&username={REGISTERUSERNAME}_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_{api_format}@email.com&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/create/user/xml-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -6798,14 +6949,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-friends_timeline.bru
@@ -7085,7 +7236,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-live_streams.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["live_stream"][0]["id"]
 
@@ -7154,7 +7305,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-podcast_episodes.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -7243,9 +7394,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache6/xml/xml-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -7306,6 +7454,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=videos&offset=0&limit=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
+        self.extras6(api_format, api_version)
         self.self_check(docpath, URL)
 
     def ampache8(self):
@@ -7443,7 +7592,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented preference_create " + api_version)
+            self.skip("Not Implemented preference_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/preference/json-preference_edit.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=preference_edit&filter=temp_pref_{api_format}&value=1&version={api_version}"
@@ -7459,7 +7608,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/bookmark/json-bookmark_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response['id']
 
@@ -7494,7 +7643,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/live_stream/json-live_stream_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response['id']
 
@@ -7579,7 +7728,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [VARS] collection_create
-        createdcollection = self.first_item(response['collection'])['id']
+        createdcollection = self.first_id(response, 'collection')
 
         # [GET]  collection
         api_url = f"{URL}/server/{api_format}.server.php?action=collection&filter={createdcollection}&version={api_version}"
@@ -7614,14 +7763,14 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [VARS] playlist_folder_create
-        createdfolder = self.first_item(response['playlist_folder'])['id']
+        createdfolder = self.first_id(response, 'playlist_folder')
 
         # [GET]  playlist_folder_create (a child names its parent by id or by name path)
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_folder_create&name=child_{api_format}&parent={createdfolder}&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (child)", self.headers), api_format)
 
         # [VARS] playlist_folder_create (child)
-        createdchildfolder = self.first_item(response['playlist_folder'])['id']
+        createdchildfolder = self.first_id(response, 'playlist_folder')
 
         # [GET]  playlist_folder
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_folder&filter={createdfolder}&version={api_version}"
@@ -7665,7 +7814,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/podcast/json-podcast_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response['id']
 
@@ -7689,7 +7838,7 @@ class AmpacheRunner:
                 api_url = f"{URL}/server/{api_format}.server.php?action=podcast_episode_delete&filter={createdpodcastepisode}&version={api_version}"
                 response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
             except (KeyError, IndexError, TypeError):
-                print("No synced episode found on disposable podcast, skipping podcast_episode_delete " + api_version)
+                self.skip("No synced episode found on disposable podcast, skipping podcast_episode_delete", api_version)
 
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/podcast/json-podcast_delete.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=podcast_delete&filter=notapodcast&version={api_version}"
@@ -7704,7 +7853,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/share/json-share_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response["id"]
 
@@ -7724,7 +7873,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/user/json-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335389e52058b5d432a5e1b40440883bd97e88d9a798899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -7765,7 +7914,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/user/json-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -7975,7 +8124,7 @@ class AmpacheRunner:
             api_url = f"{URL}/server/{api_format}.server.php?action=catalog_delete&filter={createdcatalog}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         except (KeyError, IndexError, TypeError):
-            print("Not Implemented catalog_add " + api_version)
+            self.skip("Not Implemented catalog_add", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/catalog/json-catalog_create.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=catalog_create&name=ZZZ_DELETE_ME_TEST_CATALOG2_{api_format}&path={self.musiccatalogpath}&type=local&media_type=music&version={api_version}"
@@ -7987,7 +8136,7 @@ class AmpacheRunner:
             api_url = f"{URL}/server/{api_format}.server.php?action=catalog_delete&filter={createdcatalog2}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (create alias)", self.headers), api_format)
         except (KeyError, IndexError, TypeError):
-            print("Not Implemented catalog_create " + api_version)
+            self.skip("Not Implemented catalog_create", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-deleted_podcast_episodes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=deleted_podcast_episodes&offset=0&limit=4&version={api_version}"
@@ -8009,14 +8158,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-friends_timeline.bru
@@ -8207,7 +8356,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-live_streams.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = response["live_stream"][0]["id"]
 
@@ -8275,7 +8424,7 @@ class AmpacheRunner:
             api_url = f"{URL}/server/{api_format}.server.php?action=smartlist_delete&filter={smartlisttodeleteid}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         except (KeyError, IndexError, TypeError):
-            print("No disposable smartlist found, skipping smartlist_delete " + api_version)
+            self.skip("No disposable smartlist found, skipping smartlist_delete", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-podcast.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=podcast&filter=1&version={api_version}"
@@ -8291,7 +8440,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-podcast_episodes.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -8364,11 +8513,11 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/song/json-song_delete.bru
         # NOTE: needs a disposable song named ZZZ_DELETE_ME_TEST_SONG -- see ampache-test-additions.md 3.2
-        if self.songtodeleteid:
-            api_url = f"{URL}/server/{api_format}.server.php?action=song_delete&filter={self.songtodeleteid}&version={api_version}"
+        if self.songtodeleteids[api_format]:
+            api_url = f"{URL}/server/{api_format}.server.php?action=song_delete&filter={self.songtodeleteids[api_format]}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         else:
-            print("No disposable song found, skipping song_delete " + api_version)
+            self.skip("No disposable song found, skipping song_delete", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-stats.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=album&filter=newest&offset=0&limit=2&username=user&version={api_version}"
@@ -8388,9 +8537,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -8465,8 +8611,9 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/json-lost_password.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=lost_password&offset=0&limit=0&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
+        self.extras8(api_format, api_version)
         self.self_check(docpath, URL)
 
         api_format = 'xml'
@@ -8599,7 +8746,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented preference_create " + api_version)
+            self.skip("Not Implemented preference_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/json/create/preference/json-preference_edit.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=preference_edit&filter=temp_pref_{api_format}&value=1&version={api_version}"
@@ -8615,7 +8762,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/bookmark/xml-bookmark_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented bookmark_create " + api_version)
+            self.skip("Not Implemented bookmark_create", api_version)
         else:
             createdbookmark = response["bookmark"]["id"]
 
@@ -8650,7 +8797,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/live_stream/xml-live_stream_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_stream_create " + api_version)
+            self.skip("Not Implemented live_stream_create", api_version)
         else:
             createdlivestream = response["live_stream"]["id"]
 
@@ -8735,7 +8882,7 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [VARS] collection_create
-        createdcollection = self.first_item(response['collection'])['id']
+        createdcollection = self.first_id(response, 'collection')
 
         # [GET]  collection
         api_url = f"{URL}/server/{api_format}.server.php?action=collection&filter={createdcollection}&version={api_version}"
@@ -8770,14 +8917,14 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [VARS] playlist_folder_create
-        createdfolder = self.first_item(response['playlist_folder'])['id']
+        createdfolder = self.first_id(response, 'playlist_folder')
 
         # [GET]  playlist_folder_create (a child names its parent by id or by name path)
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_folder_create&name=child_{api_format}&parent={createdfolder}&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (child)", self.headers), api_format)
 
         # [VARS] playlist_folder_create (child)
-        createdchildfolder = self.first_item(response['playlist_folder'])['id']
+        createdchildfolder = self.first_id(response, 'playlist_folder')
 
         # [GET]  playlist_folder
         api_url = f"{URL}/server/{api_format}.server.php?action=playlist_folder&filter={createdfolder}&version={api_version}"
@@ -8821,7 +8968,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/podcast/xml-podcast_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_create " + api_version)
+            self.skip("Not Implemented podcast_create", api_version)
         else:
             createdpodcast = response["podcast"]['id']
 
@@ -8845,7 +8992,7 @@ class AmpacheRunner:
                 api_url = f"{URL}/server/{api_format}.server.php?action=podcast_episode_delete&filter={createdpodcastepisode}&version={api_version}"
                 response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
             except (KeyError, IndexError, TypeError):
-                print("No synced episode found on disposable podcast, skipping podcast_episode_delete " + api_version)
+                self.skip("No synced episode found on disposable podcast, skipping podcast_episode_delete", api_version)
 
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/podcast/xml-podcast_delete.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=podcast_delete&filter=notapodcast&version={api_version}"
@@ -8860,7 +9007,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/share/xml-share_create.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented share_create " + api_version)
+            self.skip("Not Implemented share_create", api_version)
         else:
             createdshare = response["share"]["id"]
 
@@ -8883,7 +9030,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335389e52058b5d432a5e1b40440883bd97e88d9a798899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/user/xml-user_create.bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user_create&username={TEMPUSERNAME}_{api_format}&password=b4aa92f0f88c335389e52058b5d432a5e1b40440883bd97e88d9a798899acaf9&email={TEMPUSERNAME}_{api_format}@gmail.com&disable=0&version={api_version}"
@@ -8923,7 +9070,7 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=register&username={REGISTERUSERNAME}_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_{api_format}@email.com&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented user_create " + api_version)
+            self.skip("Not Implemented user_create", api_version)
         else:
             # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/user/xml-user (GET REGISTERED).bru
             api_url = f"{URL}/server/{api_format}.server.php?action=user&username={REGISTERUSERNAME}_{api_format}&version={api_version}"
@@ -9133,7 +9280,7 @@ class AmpacheRunner:
             api_url = f"{URL}/server/{api_format}.server.php?action=catalog_delete&filter={createdcatalog}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         except (KeyError, IndexError, TypeError):
-            print("Not Implemented catalog_add " + api_version)
+            self.skip("Not Implemented catalog_add", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/catalog/xml-catalog_create.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=catalog_create&name=ZZZ_DELETE_ME_TEST_CATALOG2_{api_format}&path={self.musiccatalogpath}&type=local&media_type=music&version={api_version}"
@@ -9145,7 +9292,7 @@ class AmpacheRunner:
             api_url = f"{URL}/server/{api_format}.server.php?action=catalog_delete&filter={createdcatalog2}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (create alias)", self.headers), api_format)
         except (KeyError, IndexError, TypeError):
-            print("Not Implemented catalog_create " + api_version)
+            self.skip("Not Implemented catalog_create", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-deleted_podcast_episodes.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=deleted_podcast_episodes&offset=0&limit=4&version={api_version}"
@@ -9167,14 +9314,14 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-followers.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=otheruser&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=followers&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-following.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=following&username=user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-following.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=generic&version={api_version}"
+        api_url = f"{URL}/server/{api_format}.server.php?action=following&username=missing_user&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-friends_timeline.bru
@@ -9365,7 +9512,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-live_streams.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented live_streams " + api_version)
+            self.skip("Not Implemented live_streams", api_version)
         else:
             livestreamid = self.first_item(response["live_stream"])["id"]
 
@@ -9433,7 +9580,7 @@ class AmpacheRunner:
             api_url = f"{URL}/server/{api_format}.server.php?action=smartlist_delete&filter={smartlisttodeleteid}&version={api_version}"
             response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         except (KeyError, IndexError, TypeError):
-            print("No disposable smartlist found, skipping smartlist_delete " + api_version)
+            self.skip("No disposable smartlist found, skipping smartlist_delete", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-podcast.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=podcast&filter=1&version={api_version}"
@@ -9449,7 +9596,7 @@ class AmpacheRunner:
 
         # [VARS] /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-podcast_episodes.bru
         if 'error' in response and response["error"]["errorCode"] == "4705":
-            print("Not Implemented podcast_episodes " + api_version)
+            self.skip("Not Implemented podcast_episodes", api_version)
         elif not 'podcast_episode' in response:
             pass
         else:
@@ -9521,12 +9668,12 @@ class AmpacheRunner:
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/create/song/xml-song_delete.bru
-        # NOTE: the json pass above already deleted this song -- this call documents the "already gone" error response
-        if self.songtodeleteid:
-            api_url = f"{URL}/server/{api_format}.server.php?action=song_delete&filter={self.songtodeleteid}&version={api_version}"
-            response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
+        # NOTE: each format deletes its own disposable song (ZZZ_DELETE_ME_TEST_SONG_xml for this pass)
+        if self.songtodeleteids[api_format]:
+            api_url = f"{URL}/server/{api_format}.server.php?action=song_delete&filter={self.songtodeleteids[api_format]}&version={api_version}"
+            response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
         else:
-            print("No disposable song found, skipping song_delete " + api_version)
+            self.skip("No disposable song found, skipping song_delete", api_version)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-stats.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=stats&type=album&filter=newest&offset=0&limit=2&username=user&version={api_version}"
@@ -9546,9 +9693,6 @@ class AmpacheRunner:
         api_url = f"{URL}/server/{api_format}.server.php?action=system_preference&filter=api_enable_6&version={api_version}"
         response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
-        # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-system_update.bru
-        api_url = f"{URL}/server/{api_format}.server.php?action=system_update&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-timeline.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=timeline&username=user&limit=10&since=0&version={api_version}"
@@ -9623,8 +9767,9 @@ class AmpacheRunner:
 
         # [GET]  /opt/nextcloud/clientsync/Documents/Bruno/Ampache API/ampache/ampache8/xml/xml-lost_password.bru
         api_url = f"{URL}/server/{api_format}.server.php?action=lost_password&offset=0&limit=0&version={api_version}"
-        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)}", self.headers), api_format)
+        response = self.parse_response(self.ampache_connection.fetch_url(api_url, api_format, f"{re.search(r'[?&]action=([^&]+)', api_url).group(1)} (error)", self.headers), api_format)
 
+        self.extras8(api_format, api_version)
         self.self_check(docpath, URL)
 
     def ampache8rest(self):
@@ -9712,7 +9857,7 @@ class AmpacheRunner:
                 rest_call('GET', f'bookmarks/{createdbookmarkrest}')
                 rest_call('DELETE', f'bookmarks/{createdbookmarkrest}')
             except (KeyError, IndexError, TypeError):
-                print("Not Implemented bookmarks (REST) " + api_version)
+                self.skip("Not Implemented bookmarks (REST)", api_version)
             rest_call('GET', 'bookmarks?offset=0&limit=4')
 
             # ------------------------------------------------------------------ browse
@@ -9724,7 +9869,7 @@ class AmpacheRunner:
                 createdcatalogrest = response['id']
                 rest_call('DELETE', f'catalogs/{createdcatalogrest}')
             except (KeyError, IndexError, TypeError):
-                print("Not Implemented catalogs PUT (REST) " + api_version)
+                self.skip("Not Implemented catalogs PUT (REST)", api_version)
             rest_call('POST', f'catalogs/{self.videocatalogid}/clean')
             rest_call('POST', f'catalogs/{self.videocatalogid}/verify')
             rest_call('POST', f'catalogs/{self.videocatalogid}/action?task=clean_catalog')
@@ -9780,7 +9925,7 @@ class AmpacheRunner:
                 rest_call('POST', f'live-streams/{createdlivestreamrest}/localplay')
                 rest_call('DELETE', f'live-streams/{createdlivestreamrest}')
             except (KeyError, IndexError, TypeError):
-                print("Not Implemented live-streams PUT (REST) " + api_version)
+                self.skip("Not Implemented live-streams PUT (REST)", api_version)
             rest_call('GET', f'live-streams/{self.livestreamid}')
             rest_call('GET', 'live-streams?offset=0&limit=4')
 
@@ -9849,11 +9994,11 @@ class AmpacheRunner:
                     rest_call('GET', f'podcast-episodes/{createdpodcastepisoderest}')
                     rest_call('DELETE', f'podcast-episodes/{createdpodcastepisoderest}')
                 except (KeyError, IndexError, TypeError):
-                    print("No synced episode found on REST disposable podcast, skipping podcast-episodes item tests " + api_version)
+                    self.skip("No synced episode found on REST disposable podcast, skipping podcast-episodes item tests", api_version)
 
                 rest_call('DELETE', f'podcasts/{createdpodcastrest}')
             except (KeyError, IndexError, TypeError):
-                print("Not Implemented podcasts PUT (REST) " + api_version)
+                self.skip("Not Implemented podcasts PUT (REST)", api_version)
 
             rest_call('GET', f'podcasts/{self.podcastid}/podcast-episodes?offset=0&limit=4')
             rest_call('POST', f'podcasts/{self.podcastid}/flag?flag=1')
@@ -9876,7 +10021,7 @@ class AmpacheRunner:
             # ------------------------------------------------------------------ preferences (own disposable) + system-preferences
             response = rest_call('PUT', f'preferences?filter=temp_pref_rest_{api_format}&type=boolean&default=0&category=interface')
             if 'error' in response and response["error"]["errorCode"] == "4705":
-                print("Not Implemented preferences PUT (REST) " + api_version)
+                self.skip("Not Implemented preferences PUT (REST)", api_version)
             else:
                 rest_call('PATCH', f'preferences/temp_pref_rest_{api_format}?value=1')
                 rest_call('DELETE', f'preferences/temp_pref_rest_{api_format}')
@@ -9888,7 +10033,7 @@ class AmpacheRunner:
             # ------------------------------------------------------------------ register / scrobble
             response = rest_call('POST', f'register?username={REGISTERUSERNAME}_rest_{api_format}&fullname=fullname&password=password98hf29hf2390h&email={REGISTERUSERNAME}_rest_{api_format}@email.com')
             if 'error' in response and response["error"]["errorCode"] == "4705":
-                print("Not Implemented register (REST) " + api_version)
+                self.skip("Not Implemented register (REST)", api_version)
             else:
                 rest_call('DELETE', f'users/{REGISTERUSERNAME}_rest_{api_format}', 'users-delete-registered')
             rest_call('POST', f'scrobble?song={self.scrobblesong}&album={self.scrobblealbum}&artist={self.scrobbleartist}')
@@ -9905,7 +10050,7 @@ class AmpacheRunner:
                 rest_call('GET', f'shares/{createdsharerest}')
                 rest_call('DELETE', f'shares/{createdsharerest}')
             except (KeyError, IndexError, TypeError):
-                print("Not Implemented shares PUT (REST) " + api_version)
+                self.skip("Not Implemented shares PUT (REST)", api_version)
             rest_call('GET', 'shares?offset=0&limit=4')
 
             # ------------------------------------------------------------------ smartlists
@@ -9932,10 +10077,10 @@ class AmpacheRunner:
             rest_call('GET', f'songs/{self.songid}/tags')
             rest_call('POST', f'songs/{self.songid}/update-tags')
             rest_call('GET', f'songs/{self.songid}')
-            if self.songtodeleteid:
-                rest_call('DELETE', f'songs/{self.songtodeleteid}')
+            if self.songtodeleteids[api_format]:
+                rest_call('DELETE', f'songs/{self.songtodeleteids[api_format]}')
             else:
-                print("No disposable song found, skipping songs DELETE (REST) " + api_version)
+                self.skip("No disposable song found, skipping songs DELETE (REST)", api_version)
             rest_call('GET', 'songs/deleted?offset=0&limit=4')
             rest_call('GET', 'songs/lookup/url-to-song?url=' + STREAMURL)
             rest_call('GET', 'songs/playlist-generate?mode=random&format=song&offset=0&limit=4')
@@ -9949,7 +10094,7 @@ class AmpacheRunner:
             # ------------------------------------------------------------------ users (own disposable)
             response = rest_call('PUT', f'users?username={TEMPUSERNAME}_rest_{api_format}&password=b4aa92f0f88c335389e52058b5d432a5e1b40440883bd97e88d9a798899acaf9&email={TEMPUSERNAME}_rest_{api_format}@gmail.com&disable=0')
             if 'error' in response and response["error"]["errorCode"] == "4705":
-                print("Not Implemented users PUT (REST) " + api_version)
+                self.skip("Not Implemented users PUT (REST)", api_version)
             else:
                 rest_call('GET', f'users/{TEMPUSERNAME}_rest_{api_format}')
                 rest_call('PATCH', f'users/{TEMPUSERNAME}_rest_{api_format}?disable=1')
@@ -11469,6 +11614,12 @@ class AmpacheRunner:
                     f = open(os.path.join(docpath, files), 'w', encoding="utf-8")
                     f.write(newdata)
                     f.close()
+
+                    # a hand-labelled error capture is named for the error it holds: `user_edit (error 4742)`
+                    named = re.match(r'^(.*) \((?:access )?error\)\.(json|xml)$', files)
+                    code = re.search(r'"errorCode":\s*"(\d+)"|errorCode="(\d+)"|"code":\s*"(\d+)"|code="(\d+)"', newdata)
+                    if named and code:
+                        os.replace(os.path.join(docpath, files), os.path.join(docpath, f"{named.group(1)} (error {next(g for g in code.groups() if g)}).{named.group(2)}"))
                 except IsADirectoryError:
                     pass
 
