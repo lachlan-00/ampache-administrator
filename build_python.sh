@@ -24,6 +24,10 @@ git fetch origin $DEVELOPBRANCH && git checkout -f $DEVELOPBRANCH && git reset -
 npm install
 npm run build
 
+# the deployed rewrite rules go stale when the .dist files change, which makes REST routes fail on the test server
+cp -f public/rest/.htaccess.dist public/rest/.htaccess
+cp -f public/play/.htaccess.dist public/play/.htaccess
+
 sudo systemctl start mysql
 
 sudo chown $USER:33 -R $AMPACHEDIR/ampache-test/ampache/config

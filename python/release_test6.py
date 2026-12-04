@@ -72,6 +72,10 @@ def ampache6_methods(ampacheConnection, ampache_url, ampache_api, ampache_user, 
     ampacheConnection.catalog_add('podcast', '/media/podcast', 'local', 'podcast')
 
     catalogs = ampacheConnection.catalogs('music')
+    # a catalog missing from the default catalog filter group is invisible to every user, admin included
+    if not catalogs.get('catalog'):
+        print('ERROR: catalog_add made a catalog that catalogs cannot see (not in the default catalog filter group)', file=sys.stderr)
+        sys.exit(3)
     catalog_id = catalogs['catalog'][0]['id']
     # add items to the catalog
     ampacheConnection.catalog_action('add_to_catalog', catalog_id)

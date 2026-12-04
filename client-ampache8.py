@@ -252,6 +252,8 @@ self_check(TARGET + "/src", CLIENT_FIND, "/public/client/")
 self_check(TARGET + "/src", r"(__DIR__ \. '(?:/\.\.)+/public)(?:/client)?'", "\\1/client'")
 self_check(TARGET + "/src", ROOT_RESTORE, "/public/\\1/")
 self_check(TARGET + "/src", "AmpConfig::get_web_path\\(\\)", "AmpConfig::get_web_path('/client')")
+# the server-side web path is the same root, so play/ and images/ need the suffix there too
+self_check(TARGET + "/src", "AmpConfig::get_local_web_path\\(\\)", "AmpConfig::get_local_web_path('/client')")
 self_check(TARGET + "/src", DECLARATION_SKIP + "getWebPath\\(\\)", "getWebPath('/client')")
 
 self_check(TARGET + "/src", ROOT_URL_RESTORE, "\\1() . \\2/\\3/")
@@ -296,5 +298,26 @@ for htaccess in ("/public/client/play/.htaccess.dist", "/public/rest/.htaccess.d
 self_check(TARGET + "/composer.json", "public/(client/)*lib", "public/client/lib")
 self_check(TARGET + "/package.json", "public/(client/)*lib", "public/client/lib")
 self_check(TARGET + "/locale/base/gather-messages.sh", "public/(client/)*lib", "public/client/lib")
+
+# local_web_path has no /client suffix, so a raw read builds a broken url for any page that lives under it.
+# Only the upnp/ endpoints (which stay at the web root) and the code that sets or wraps the value may read it.
+RAW_LOCAL_WEB_PATH_ALLOWED = (
+    "src/Config/AmpConfig.php",
+    "src/Config/Init/InitializationHandlerConfig.php",
+    "src/Module/Api/Upnp/MediaServiceDescriptionApplication.php",
+    "src/Module/Playback/Localplay/Upnp/UPnPPlayer.php",
+)
+raw_local_web_path = []
+for filename in php_files(os.path.join(TARGET, "src")):
+    relpath = os.path.relpath(filename, TARGET)
+    if relpath in RAW_LOCAL_WEB_PATH_ALLOWED:
+        continue
+    with codecs.open(filename, 'r', encoding="utf-8") as f:
+        if re.search(r"""get\(\s*['"]local_web_path['"]""", f.read()):
+            raw_local_web_path.append(relpath)
+if raw_local_web_path:
+    for relpath in raw_local_web_path:
+        print("RAW local_web_path: " + relpath + " must use AmpConfig::get_local_web_path()")
+    sys.exit(1)
 
 report_stale(TARGET, SOURCE)

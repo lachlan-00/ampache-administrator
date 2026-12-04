@@ -125,6 +125,11 @@ install_structure() {
   INSTALLCOMMAND="$installer install -f -U $DATABASEUSER -P $DATABASEPASSWORD -H $LOCALIP -u ${DATABASE}${dbtag} -p $DATABASE -d $DATABASE"
   docker exec -u root -it $container ${INSTALLCOMMAND}${dbtag}
   docker exec -u root -it $container $clicmd admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
+  # one account per access level, so verify_live_errors.py can reach the level checks (guest, user, content manager, manager)
+  docker exec -u root -it $container $clicmd admin:addUser verify_guest -p "$AMPACHEPASSWORD" -e verify_guest@ampache.dev -l 5
+  docker exec -u root -it $container $clicmd admin:addUser verify_user -p "$AMPACHEPASSWORD" -e verify_user@ampache.dev -l 25
+  docker exec -u root -it $container $clicmd admin:addUser verify_cm -p "$AMPACHEPASSWORD" -e verify_cm@ampache.dev -l 50
+  docker exec -u root -it $container $clicmd admin:addUser verify_manager -p "$AMPACHEPASSWORD" -e verify_manager@ampache.dev -l 75
   docker exec -u root -it $container $clicmd admin:updateDatabase -e
 }
 
@@ -158,13 +163,12 @@ for PHPVER in $PHPVERSIONS; do
     $AMPACHEDIR/release-test/8/php${PHPTAG}_squashed/config/ampache.cfg.php \
     $AMPACHEDIR/release-test/8/php${PHPTAG}_client/config/ampache.cfg.php
   do
-    sed -i "s/;allow_public_registration = \"true\"/allow_public_registration = \"true\"/g" $CONFIG
-    sed -i "s/;user_no_email_confirm = \"true\"/user_no_email_confirm = \"true\"/g"         $CONFIG
-    sed -i "s/;captcha_public_reg = \"true\"/captcha_public_reg = \"true\"/g"               $CONFIG
-    sed -i "s/;licensing = \"true\"/licensing = \"true\"/g"                                 $CONFIG
-    sed -i "s/;label = \"true\"/label = \"true\"/g"                                         $CONFIG
-    sed -i "s/;show_similar = \"true\"/show_similar = \"true\"/g"                           $CONFIG
-    sed -i "s/;debug = \"true\"/debug = \"true\"/g"                                         $CONFIG
+    # every optional feature the API gates on, so the harness reaches each one instead of an access-denied
+    for FEATURE in allow_public_registration user_no_email_confirm captcha_public_reg licensing label show_similar \
+                   wanted catalog_filter catalog_disable broadcast use_rss allow_lost_password enable_custom_metadata waveform debug
+    do
+      sed -i "s/^;$FEATURE = \"true\"/$FEATURE = \"true\"/g" $CONFIG
+    done
   done
 done
 
@@ -196,6 +200,8 @@ setup_localplay() {
     $m->query("INSERT INTO `user_preference` (`user`, `preference`, `name`, `value`) SELECT -1, p.`id`, p.`name`, \"0\" FROM `preference` p WHERE p.`name` = \"mpd_active\" AND NOT EXISTS (SELECT 1 FROM `user_preference` up WHERE up.`user` = -1 AND up.`preference` = p.`id`)");
     $m->query("UPDATE `preference` SET `value` = \"$id\" WHERE `name` = \"mpd_active\"");
     $m->query("UPDATE `user_preference` SET `value` = \"$id\" WHERE `preference` = (SELECT `id` FROM `preference` WHERE `name` = \"mpd_active\")");
+    // switch on the protocol backends verify_live_protocols.py probes
+    $m->query("UPDATE `user_preference` SET `value` = \"1\" WHERE `preference` IN (SELECT `id` FROM `preference` WHERE `name` IN (\"daap_backend\", \"upnp_backend\", \"webdav_backend\", \"jellyfin_backend_enable\"))");
   ' "$MPDHOST" "$MPDPORT" "$2" || {
     echo "ERROR: localplay setup failed on $1"
     exit 1
@@ -209,6 +215,26 @@ for PHPVER in $PHPVERSIONS; do
   setup_localplay "release-test8-test8ampache${PHPTAG}_client-1" /var/www/html/config/ampache.cfg.php
 done
 
+# Add the catalogs and demo data, and print the demo API key
+# A catalog added by the API that no user can see is a release bug; it is reported at the end, and a database update
+# (which adds every catalog to the default filter group) lets the rest of the run carry on
+CATALOGFILTERLOG=$(mktemp)
+
+seed_ampache() {
+  SEEDURL=$1
+  SEEDCONTAINER=$2
+  SEEDCLI=$3
+  SEEDLABEL=$4
+  SEEDOUT=$(python3 $AMPACHEDIR/python/release_test6.py $SEEDURL $AMPACHEPASSWORD admin)
+  if [ $? -eq 3 ]; then
+    echo "CATALOG FILTER FAIL $SEEDLABEL: a catalog added through the API is not visible" >&2
+    echo "$SEEDLABEL" >> $CATALOGFILTERLOG
+    docker exec -u root $SEEDCONTAINER $SEEDCLI admin:updateDatabase -e >&2
+    SEEDOUT=$(python3 $AMPACHEDIR/python/release_test6.py $SEEDURL $AMPACHEPASSWORD admin)
+  fi
+  echo "$SEEDOUT"
+}
+
 # Run the API test harness against each structure
 
 for PHPVER in $PHPVERSIONS; do
@@ -220,7 +246,7 @@ for PHPVER in $PHPVERSIONS; do
   echo
   #release-test8-test8ampache$PHPTAG
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}.log
-  DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTPUBLIC} $AMPACHEPASSWORD admin)
+  DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTPUBLIC} release-test8-test8ampache${PHPTAG}-1 "$CLICOMMANDROOT" php${PHPTAG})
   echo "Testing $RELEASEVERSION php${PHPTAG} - $DEMOPASSWORD -"
   echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD"
   python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD admin 1 $APIVERSION 8
@@ -228,7 +254,7 @@ for PHPVER in $PHPVERSIONS; do
   echo
   #release-test8-test8ampache${PHPTAG}_squashed
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}s.log
-  DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTSQUASHED} $AMPACHEPASSWORD admin)
+  DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTSQUASHED} release-test8-test8ampache${PHPTAG}_squashed-1 "$CLICOMMANDSQUASHED" php${PHPTAG}_squashed)
   echo "Testing $RELEASEVERSION php${PHPTAG}_squashed $DEMOPASSWORD"
   echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD"
   python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD admin 1 $APIVERSION 8
@@ -236,7 +262,7 @@ for PHPVER in $PHPVERSIONS; do
   echo
   #release-test8-test8ampache${PHPTAG}_client
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}c.log
-  DEMOPASSWORD=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:${PORTCLIENT} $AMPACHEPASSWORD admin)
+  DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTCLIENT} release-test8-test8ampache${PHPTAG}_client-1 "$CLICOMMANDROOT" php${PHPTAG}_client)
   echo "Testing $RELEASEVERSION php${PHPTAG}_client $DEMOPASSWORD"
   echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD"
   python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD admin 1 $APIVERSION 8
@@ -251,8 +277,8 @@ done
 # their content), using each structure's own real admin password (not the API auth key $DEMOPASSWORD
 # above).
 #
-# client's user-facing pages live under /client; its admin/rest/play/etc. infra stays at the web root,
-# which the crawl follows correctly since it filters by origin rather than by path prefix.
+# client's user-facing pages (including play/) live under /client; its admin/rest/server/etc. infra stays
+# at the web root, which the crawl follows correctly since it filters by origin rather than by path prefix.
 
 if [ ! -d $AMPACHEDIR/playwright/node_modules ]; then
   (cd $AMPACHEDIR/playwright && npm install)
@@ -281,6 +307,124 @@ done
 
 echo
 echo "PLAYWRIGHT UI SMOKE TEST: $PLAYWRIGHTFAILS structure(s) failed"
+
+# Subsonic/OpenSubsonic probe against each structure
+#
+# Neither the harness nor the crawl plays media, so a layout whose stream proxy points at the wrong path
+# (client's play/ lives under /client) passes both. verify_live_subsonic.py fetches stream, download,
+# getCoverArt and getAvatar and fails on a non-200/206 status or an empty body.
+
+SUBSONICFAILS=0
+VERIFYDIR=$AMPACHEDIR/ampache-develop/resources/scripts/api-docs
+
+# A fresh install has no smartlist, so the probes below would skip smartlist, smartlist_songs and their REST routes
+# smartlist_create refuses a name that already exists, so seeding twice is harmless
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
+    set -- $LAYOUT
+    SEEDKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
+    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$SEEDKEY" AMPACHE_USER=admin python3 -c "
+import sys
+sys.path.insert(0, '$VERIFYDIR')
+from pathlib import Path
+from verify_openapi_shapes import Client, load_env
+client = Client(load_env(Path('/nonexistent')))
+client.handshake()
+client.version = 800000
+print('$2 smartlist seed:', client.get('json', {'action': 'smartlist_create', 'auth': client.auth, 'version': 800000, 'name': 'release-test smartlist', 'type': 'public', 'rule_1': 'title', 'rule_1_operator': 0, 'rule_1_input': 'a'})[:80].replace(chr(10), ' '))
+" || echo "could not seed a smartlist on $2"
+  done
+done
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
+    set -- $LAYOUT
+    echo
+    echo "Testing $RELEASEVERSION $2 Subsonic"
+    SUBSONICKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
+    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$SUBSONICKEY" AMPACHE_USER=admin \
+      python3 $VERIFYDIR/verify_live_subsonic.py --env /nonexistent --strict || SUBSONICFAILS=$((SUBSONICFAILS+1))
+  done
+done
+
+echo
+echo "SUBSONIC PROBE: $SUBSONICFAILS structure(s) failed"
+
+echo
+if [ -s $CATALOGFILTERLOG ]; then
+  echo "CATALOG FILTER CHECK: a new catalog was not visible on:"
+  cat $CATALOGFILTERLOG
+else
+  echo "CATALOG FILTER CHECK: every new catalog was visible"
+fi
+
+# Jellyfin, DAAP, UPnP and WebDAV probe against each structure (skipped per protocol while its backend is off)
+
+PROTOCOLFAILS=0
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
+    set -- $LAYOUT
+    echo
+    echo "Testing $RELEASEVERSION $2 protocols"
+    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_USER=admin AMPACHE_PASSWORD="$AMPACHEPASSWORD" \
+      python3 $VERIFYDIR/verify_live_protocols.py --env /nonexistent --strict --require || PROTOCOLFAILS=$((PROTOCOLFAILS+1))
+  done
+done
+
+echo
+echo "PROTOCOL PROBE: $PROTOCOLFAILS structure(s) failed"
+
+# Declared errors, access levels and config-file feature gates: the probe switches each gate off in the container's config,
+# expects access denied, and restores the file. The four verify_* accounts reach the level checks.
+
+GATEFAILS=0
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for LAYOUT in "1${PHPTAG}80 php${PHPTAG} /var/www/html/config/ampache.cfg.php" \
+                "1${PHPTAG}81 php${PHPTAG}_squashed /var/www/html/public/config/ampache.cfg.php" \
+                "1${PHPTAG}82 php${PHPTAG}_client /var/www/html/config/ampache.cfg.php"
+  do
+    set -- $LAYOUT
+    echo
+    echo "Testing $RELEASEVERSION $2 errors, levels and config gates"
+    GATEKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
+    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$GATEKEY" AMPACHE_USER=admin \
+    AMPACHE_LEVEL_GUEST_NAME=verify_guest AMPACHE_LEVEL_GUEST_PASSWORD="$AMPACHEPASSWORD" \
+    AMPACHE_LEVEL_USER_NAME=verify_user AMPACHE_LEVEL_USER_PASSWORD="$AMPACHEPASSWORD" \
+    AMPACHE_LEVEL_CONTENT_MANAGER_NAME=verify_cm AMPACHE_LEVEL_CONTENT_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
+    AMPACHE_LEVEL_MANAGER_NAME=verify_manager AMPACHE_LEVEL_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
+      python3 $VERIFYDIR/verify_live_errors.py --env /nonexistent --strict --config-gates --yes \
+        --config-file "$3" --config-container "release-test8-test8ampache$(echo $2 | sed 's/^php//')-1" || GATEFAILS=$((GATEFAILS+1))
+  done
+done
+
+echo
+echo "ERROR PROBE: $GATEFAILS structure(s) failed"
+
+# XML against JSON: every read action must carry the same data in both formats
+
+XMLFAILS=0
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
+    set -- $LAYOUT
+    echo
+    echo "Testing $RELEASEVERSION $2 XML against JSON"
+    XMLKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
+    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$XMLKEY" AMPACHE_USER=admin \
+      python3 $VERIFYDIR/verify_live_xml.py --env /nonexistent --strict || XMLFAILS=$((XMLFAILS+1))
+  done
+done
+
+echo
+echo "XML PROBE: $XMLFAILS structure(s) failed"
 
 echo "PRINT ERRORS"
 cat $AMPACHEDIR/docker/log/8*.log | grep Error

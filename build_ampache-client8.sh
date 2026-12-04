@@ -1,6 +1,6 @@
 #!/bin/sh
 
-RELEASEBRANCH="develop"
+RELEASEBRANCH="patch8"
 AMPACHEDIR=$PWD
 COMPOSERPATH="/usr/local/bin/composer"
 
