@@ -260,6 +260,19 @@ class AmpacheRunner:
         else:
             self.skip("No smartlist created, skipping smartlist_edit and smartlist_delete", api_version)
 
+    def extras_play_queue_lifecycle(self, api_format, api_version):
+        # one queue per format, so the xml pass never meets the json pass's leftovers
+        client = f"ZZZ_DELETE_ME_TEST_QUEUE_{api_format}"
+        songs = f"{self.songid},{self.songid},{self.songid}"
+        self.api_get(api_format, api_version, f"action=play_queue_save&id={songs}&client={client}&name=queue_{api_format}&current=2&position=75")
+        self.api_get(api_format, api_version, "action=play_queues&offset=0&limit=4")
+        self.api_get(api_format, api_version, f"action=play_queue&filter={client}")
+        self.api_get(api_format, api_version, "action=play_queue", 'latest')
+        self.api_get(api_format, api_version, f"action=play_queue_edit&filter={client}&name=queue_{api_format}_edit&current=3&position=0")
+        self.api_get(api_format, api_version, f"action=play_queue_remove&filter={client}&track=1")
+        self.api_get(api_format, api_version, f"action=play_queue_delete&filter={client}")
+        self.api_get(api_format, api_version, f"action=play_queue&filter={client}", 'error')
+
     def extras_song_delete(self, api_format, api_version):
         song = self.songtodeleteids[api_format]
         if song:
@@ -316,6 +329,7 @@ class AmpacheRunner:
         self.api_get(api_format, api_version, "action=preference_edit&filter=quickconnect_enable&value=0&all=1", save=False)
         self.api_get(api_format, api_version, f"action=sonic_match&filter={self.songid}", 'error')
         self.extras_smartlist_lifecycle(api_format, api_version)
+        self.extras_play_queue_lifecycle(api_format, api_version)
         self.extras_podcast_episode_update(api_format, api_version, f"action=podcast_create&url={PODCASTFEEDURL}&catalog={self.podcastcatalogid}")
         self.rediscover_album()
 
