@@ -205,11 +205,13 @@ for browsedoc in $AMPACHEDIR/ampache-develop/docs/browse/*-browse.md; do
   copy_doc "docs/browse/$browsename" "docs/api/browse/$browsename" demote
 done
 
-# a browse type that ampache-develop drops has to come off the site by hand, deleting a published
+# a browse type that ampache-develop drops has to come off the site by hand (unless its page is marked as an alias), deleting a published
 # page is not something a build should do on its own
 for sitedoc in $AMPACHEDIR/www/ampache.org-docs/docs/api/browse/*-browse.md; do
   [ -f "$sitedoc" ] || continue
   browsename=`basename "$sitedoc"`
+  # an alias page is kept on the site on purpose, so it is not flagged
+  grep -q '<!-- browse alias' "$sitedoc" && continue
   if [ ! -f "$AMPACHEDIR/ampache-develop/docs/browse/$browsename" ]; then
     echo "CHECK docs/api/browse/$browsename (ampache-develop no longer has this browse, remove the page and its sidebars.js entry)"
   fi

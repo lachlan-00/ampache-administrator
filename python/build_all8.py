@@ -265,8 +265,11 @@ class AmpacheRunner:
         client = f"ZZZ_DELETE_ME_TEST_QUEUE_{api_format}"
         songs = f"{self.songid},{self.songid},{self.songid}"
         self.api_get(api_format, api_version, f"action=play_queue_save&id={songs}&client={client}&name=queue_{api_format}&current=2&position=75")
-        self.api_get(api_format, api_version, "action=play_queues&offset=0&limit=4")
+        queues = self.api_get(api_format, api_version, "action=play_queues&offset=0&limit=4")
         self.api_get(api_format, api_version, f"action=play_queue&filter={client}")
+        queue_id = self.first_id(queues, 'play_queue')
+        if queue_id:
+            self.api_get(api_format, api_version, f"action=play_queue&filter={queue_id}", 'by id')
         self.api_get(api_format, api_version, "action=play_queue", 'latest')
         self.api_get(api_format, api_version, f"action=play_queue_edit&filter={client}&name=queue_{api_format}_edit&current=3&position=0")
         self.api_get(api_format, api_version, f"action=play_queue_remove&filter={client}&track=1")
@@ -320,7 +323,7 @@ class AmpacheRunner:
     def extras8(self, api_format, api_version):
         # quickconnect is off by default; switch it on only around the two calls
         self.api_get(api_format, api_version, "action=preference_edit&filter=quickconnect_enable&value=1&all=1", save=False)
-        response = self.api_get(api_format, api_version, f"action=quickconnect_initiate&device_id=python3-ampache-{api_format}&device_name=python3-ampache&client=python3-ampache")
+        response = self.api_get(api_format, api_version, f"action=quickconnect_initiate&device_id=python3-ampache-{api_format}&device_name=python3-ampache&client=python3-ampache&app_version=8.6.0")
         secret = response.get('secret') if isinstance(response, dict) else None
         if secret:
             self.api_get(api_format, api_version, f"action=quickconnect_status&secret={secret}")
