@@ -131,6 +131,8 @@ install_structure() {
   docker exec -u root -it $container $clicmd admin:addUser verify_cm -p "$AMPACHEPASSWORD" -e verify_cm@ampache.dev -l 50
   docker exec -u root -it $container $clicmd admin:addUser verify_manager -p "$AMPACHEPASSWORD" -e verify_manager@ampache.dev -l 75
   docker exec -u root -it $container $clicmd admin:updateDatabase -e
+  # the zip ships only the .dist files, the rest/play rewrites and -MultiViews need the real ones as the docker image makes them
+  docker exec -u root -it $container $installer htaccess -e -p
 }
 
 for PHPVER in $PHPVERSIONS; do
