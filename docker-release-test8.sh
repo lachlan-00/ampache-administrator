@@ -222,11 +222,43 @@ done
 # (which adds every catalog to the default filter group) lets the rest of the run carry on
 CATALOGFILTERLOG=$(mktemp)
 
+# song_delete removes the file it deletes, and every container shares docker/media, so each structure gets its own copies
+# build_all8.py finds them by title: ZZZ_DELETE_ME_TEST_SONG for the json pass and ZZZ_DELETE_ME_TEST_SONG_xml for the xml pass
+VERIFYDIR=$AMPACHEDIR/ampache-develop/resources/scripts/api-docs
+DISPOSABLEDIR=$AMPACHEDIR/docker/media/music/ZZZ_DELETE_ME
+add_disposable_songs() {
+  rm -rf "$DISPOSABLEDIR"
+  mkdir -p "$DISPOSABLEDIR"
+  DISPOSABLESOURCE=$(find "$AMPACHEDIR/docker/media/music" -type f -name '*.mp3' -not -path "$DISPOSABLEDIR/*" | head -n 1)
+  for SONGTITLE in ZZZ_DELETE_ME_TEST_SONG ZZZ_DELETE_ME_TEST_SONG_xml; do
+    ffmpeg -nostdin -loglevel error -y -i "$DISPOSABLESOURCE" -map 0:a -c copy -map_metadata -1 \
+      -metadata title="$SONGTITLE" -metadata artist="ZZZ_DELETE_ME" -metadata album="ZZZ_DELETE_ME" \
+      "$DISPOSABLEDIR/$SONGTITLE.mp3" >&2 || echo "could not make disposable song $SONGTITLE" >&2
+  done
+  chmod -R 775 "$DISPOSABLEDIR"
+}
+
+# smartlist_delete looks for ZZZ_DELETE_ME_TEST_SMARTLIST_json and _xml, a fresh install has neither
+add_disposable_smartlists() {
+  AMPACHE_HOST="$1" AMPACHE_APIKEY="$2" AMPACHE_USER=admin python3 -c "
+import sys
+sys.path.insert(0, '$VERIFYDIR')
+from pathlib import Path
+from verify_openapi_shapes import Client, load_env
+client = Client(load_env(Path('/nonexistent')))
+client.handshake()
+client.version = 800000
+for fmt in ('json', 'xml'):
+    client.get('json', {'action': 'smartlist_create', 'auth': client.auth, 'version': 800000, 'name': 'ZZZ_DELETE_ME_TEST_SMARTLIST_' + fmt, 'type': 'public', 'rule_1': 'title', 'rule_1_operator': 0, 'rule_1_input': 'a'})
+" >&2 || echo "could not seed the disposable smartlists on $1" >&2
+}
+
 seed_ampache() {
   SEEDURL=$1
   SEEDCONTAINER=$2
   SEEDCLI=$3
   SEEDLABEL=$4
+  add_disposable_songs
   SEEDOUT=$(python3 $AMPACHEDIR/python/release_test6.py $SEEDURL $AMPACHEPASSWORD admin)
   if [ $? -eq 3 ]; then
     echo "CATALOG FILTER FAIL $SEEDLABEL: a catalog added through the API is not visible" >&2
@@ -234,6 +266,7 @@ seed_ampache() {
     docker exec -u root $SEEDCONTAINER $SEEDCLI admin:updateDatabase -e >&2
     SEEDOUT=$(python3 $AMPACHEDIR/python/release_test6.py $SEEDURL $AMPACHEPASSWORD admin)
   fi
+  add_disposable_smartlists "$SEEDURL" "$(python3 $AMPACHEDIR/python/release_test6.py $SEEDURL $AMPACHEPASSWORD admin)"
   echo "$SEEDOUT"
 }
 
@@ -269,6 +302,8 @@ for PHPVER in $PHPVERSIONS; do
   echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD"
   python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD admin 1 $APIVERSION 8
 done
+
+rm -rf "$DISPOSABLEDIR"
 
 # Run the Playwright UI smoke test against each structure
 #
@@ -317,7 +352,6 @@ echo "PLAYWRIGHT UI SMOKE TEST: $PLAYWRIGHTFAILS structure(s) failed"
 # getCoverArt and getAvatar and fails on a non-200/206 status or an empty body.
 
 SUBSONICFAILS=0
-VERIFYDIR=$AMPACHEDIR/ampache-develop/resources/scripts/api-docs
 PROBEDIR=$AMPACHEDIR/api-verify
 
 # A fresh install has no smartlist, so the probes below would skip smartlist, smartlist_songs and their REST routes

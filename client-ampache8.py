@@ -266,6 +266,14 @@ self_check(TARGET + "/src/Module/Cli/HtaccessCommand.php",
            r"(install_rewrite_rules\([^,]+, \$this->configContainer->getWebPath)\('/client'\)",
            "\\1()")
 
+# only play/ moved under public/client/, so rest/, jellyfin/, rss/ and the web root file are written at public/
+self_check(TARGET + "/src/Module/Cli/HtaccessCommand.php",
+           r"(\$public_dir = __DIR__ \. '/\.\./\.\./\.\./public)(?:/client)*'",
+           "\\1'")
+self_check(TARGET + "/src/Module/Cli/HtaccessCommand.php",
+           r"\$public_dir \. '(?:/client)*/play/\.htaccess'",
+           "$public_dir . '/client/play/.htaccess'")
+
 # the OIDC callback answers from public/oidc/, not public/client/oidc/, so it
 # must keep the bare web path or the redirect URI stops matching the one
 # registered with the identity provider. Not covered by ROOT_URL_RESTORE
