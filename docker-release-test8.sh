@@ -131,7 +131,7 @@ install_structure() {
   docker exec -u root -it $container $clicmd admin:addUser verify_cm -p "$AMPACHEPASSWORD" -e verify_cm@ampache.dev -l 50
   docker exec -u root -it $container $clicmd admin:addUser verify_manager -p "$AMPACHEPASSWORD" -e verify_manager@ampache.dev -l 75
   docker exec -u root -it $container $clicmd admin:updateDatabase -e
-  # the zip ships only the .dist files, the rest/play rewrites and -MultiViews need the real ones as the docker image makes them
+  # the zip ships only the .dist files, the docker image copies them to .htaccess and the rest/play rewrites need that
   docker exec -u root -it $container $installer htaccess -e -p
 }
 
@@ -270,6 +270,37 @@ seed_ampache() {
   echo "$SEEDOUT"
 }
 
+# Every check below prints OK, WARN (passed, but its output says something was skipped or unsure) or FAIL with its full output
+# $1 is the label, the rest is the command (env VAR=value ... for its environment)
+WARNPATTERN='skip|warn|no error returned|not run|unavailable'
+WARNIGNORE='^$'
+CHECKLOGDIR=$(mktemp -d)
+CHECKFAILURES=0
+CHECKWARNINGS=0
+CHECKNUMBER=0
+run_check() {
+  CHECKLABEL=$1
+  shift
+  CHECKNUMBER=$((CHECKNUMBER+1))
+  CHECKOUT=$CHECKLOGDIR/$CHECKNUMBER.log
+  if "$@" > "$CHECKOUT" 2>&1; then
+    CHECKWARN=$(grep -iE "$WARNPATTERN" "$CHECKOUT" | grep -ivE "$WARNIGNORE")
+    if [ -n "$CHECKWARN" ]; then
+      echo "WARN $CHECKLABEL"
+      echo "$CHECKWARN" | sed 's/^/       /'
+      CHECKWARNINGS=$((CHECKWARNINGS+1))
+      echo "$CHECKLABEL" >> "$CHECKLOGDIR/warned"
+    else
+      echo "OK   $CHECKLABEL"
+    fi
+  else
+    echo "FAIL $CHECKLABEL"
+    sed 's/^/       /' "$CHECKOUT"
+    CHECKFAILURES=$((CHECKFAILURES+1))
+    echo "$CHECKLABEL" >> "$CHECKLOGDIR/failed"
+  fi
+}
+
 # Run the API test harness against each structure
 
 for PHPVER in $PHPVERSIONS; do
@@ -278,32 +309,32 @@ for PHPVER in $PHPVERSIONS; do
   PORTSQUASHED=1${PHPTAG}81
   PORTCLIENT=1${PHPTAG}82
 
-  echo
   #release-test8-test8ampache$PHPTAG
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}.log
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTPUBLIC} release-test8-test8ampache${PHPTAG}-1 "$CLICOMMANDROOT" php${PHPTAG})
-  echo "Testing $RELEASEVERSION php${PHPTAG} - $DEMOPASSWORD -"
-  echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD"
-  python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} $DEMOPASSWORD admin 1 $APIVERSION 8
+  run_check "php${PHPTAG} API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} "$DEMOPASSWORD" admin 1 $APIVERSION 8
 
-  echo
   #release-test8-test8ampache${PHPTAG}_squashed
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}s.log
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTSQUASHED} release-test8-test8ampache${PHPTAG}_squashed-1 "$CLICOMMANDSQUASHED" php${PHPTAG}_squashed)
-  echo "Testing $RELEASEVERSION php${PHPTAG}_squashed $DEMOPASSWORD"
-  echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD"
-  python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} $DEMOPASSWORD admin 1 $APIVERSION 8
+  run_check "php${PHPTAG}_squashed API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} "$DEMOPASSWORD" admin 1 $APIVERSION 8
 
-  echo
   #release-test8-test8ampache${PHPTAG}_client
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}c.log
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTCLIENT} release-test8-test8ampache${PHPTAG}_client-1 "$CLICOMMANDROOT" php${PHPTAG}_client)
-  echo "Testing $RELEASEVERSION php${PHPTAG}_client $DEMOPASSWORD"
-  echo "python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD"
-  python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} $DEMOPASSWORD admin 1 $APIVERSION 8
+  run_check "php${PHPTAG}_client API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} "$DEMOPASSWORD" admin 1 $APIVERSION 8
 done
 
 rm -rf "$DISPOSABLEDIR"
+
+# A catalog added by the API that no user can see is a release bug, seed_ampache logged the structures it happened on
+if [ -s $CATALOGFILTERLOG ]; then
+  echo "FAIL catalog filter: a new catalog was not visible on: $(tr '\n' ' ' < $CATALOGFILTERLOG)"
+  CHECKFAILURES=$((CHECKFAILURES+1))
+  echo "catalog filter" >> "$CHECKLOGDIR/failed"
+else
+  echo "OK   catalog filter"
+fi
 
 # Run the Playwright UI smoke test against each structure
 #
@@ -318,51 +349,22 @@ rm -rf "$DISPOSABLEDIR"
 # at the web root, which the crawl follows correctly since it filters by origin rather than by path prefix.
 
 if [ ! -d $AMPACHEDIR/playwright/node_modules ]; then
-  (cd $AMPACHEDIR/playwright && npm install)
+  (cd $AMPACHEDIR/playwright && npm install > /dev/null 2>&1)
 fi
-
-PLAYWRIGHTFAILS=0
 
 for PHPVER in $PHPVERSIONS; do
   PHPTAG=`echo $PHPVER | tr -d '.'`
-  PORTPUBLIC=1${PHPTAG}80
-  PORTSQUASHED=1${PHPTAG}81
-  PORTCLIENT=1${PHPTAG}82
-
-  echo
-  echo "Testing $RELEASEVERSION php${PHPTAG} UI"
-  node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTPUBLIC}" php${PHPTAG} admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
-
-  echo
-  echo "Testing $RELEASEVERSION php${PHPTAG}_squashed UI"
-  node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTSQUASHED}" php${PHPTAG}_squashed admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
-
-  echo
-  echo "Testing $RELEASEVERSION php${PHPTAG}_client UI"
-  node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:${PORTCLIENT}/client" php${PHPTAG}_client admin "$AMPACHEPASSWORD" || PLAYWRIGHTFAILS=$((PLAYWRIGHTFAILS+1))
+  run_check "php${PHPTAG} UI" node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:1${PHPTAG}80" php${PHPTAG} admin "$AMPACHEPASSWORD"
+  run_check "php${PHPTAG}_squashed UI" node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:1${PHPTAG}81" php${PHPTAG}_squashed admin "$AMPACHEPASSWORD"
+  run_check "php${PHPTAG}_client UI" node $AMPACHEDIR/playwright/release-smoke.js "http://${LOCALIP}:1${PHPTAG}82/client" php${PHPTAG}_client admin "$AMPACHEPASSWORD"
 done
 
-echo
-echo "PLAYWRIGHT UI SMOKE TEST: $PLAYWRIGHTFAILS structure(s) failed"
-
-# Subsonic/OpenSubsonic probe against each structure
-#
-# Neither the harness nor the crawl plays media, so a layout whose stream proxy points at the wrong path
-# (client's play/ lives under /client) passes both. verify_live_subsonic.py fetches stream, download,
-# getCoverArt and getAvatar and fails on a non-200/206 status or an empty body.
-
-SUBSONICFAILS=0
 PROBEDIR=$AMPACHEDIR/api-verify
 
 # A fresh install has no smartlist, so the probes below would skip smartlist, smartlist_songs and their REST routes
 # smartlist_create refuses a name that already exists, so seeding twice is harmless
-
-for PHPVER in $PHPVERSIONS; do
-  PHPTAG=`echo $PHPVER | tr -d '.'`
-  for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
-    set -- $LAYOUT
-    SEEDKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
-    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$SEEDKEY" AMPACHE_USER=admin python3 -c "
+seed_smartlist() {
+  AMPACHE_HOST="$1" AMPACHE_APIKEY="$2" AMPACHE_USER=admin python3 -c "
 import sys
 sys.path.insert(0, '$VERIFYDIR')
 from pathlib import Path
@@ -370,57 +372,44 @@ from verify_openapi_shapes import Client, load_env
 client = Client(load_env(Path('/nonexistent')))
 client.handshake()
 client.version = 800000
-print('$2 smartlist seed:', client.get('json', {'action': 'smartlist_create', 'auth': client.auth, 'version': 800000, 'name': 'release-test smartlist', 'type': 'public', 'rule_1': 'title', 'rule_1_operator': 0, 'rule_1_input': 'a'})[:80].replace(chr(10), ' '))
-" || echo "could not seed a smartlist on $2"
-  done
-done
+response = client.get('json', {'action': 'smartlist_create', 'auth': client.auth, 'version': 800000, 'name': 'release-test smartlist', 'type': 'public', 'rule_1': 'title', 'rule_1_operator': 0, 'rule_1_input': 'a'})
+if '\"id\"' not in response:
+    sys.exit('smartlist_create answered: ' + response[:200])
+"
+}
 
 for PHPVER in $PHPVERSIONS; do
   PHPTAG=`echo $PHPVER | tr -d '.'`
   for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
     set -- $LAYOUT
-    echo
-    echo "Testing $RELEASEVERSION $2 Subsonic"
+    run_check "$2 smartlist seed" seed_smartlist "http://${LOCALIP}:$1" "$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)"
+  done
+done
+
+# Neither the harness nor the crawl plays media, so a layout whose stream proxy points at the wrong path
+# (client's play/ lives under /client) passes both; the Subsonic probe fetches the media and fails on an empty body.
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
+    set -- $LAYOUT
     SUBSONICKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
-    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$SUBSONICKEY" AMPACHE_USER=admin \
-      python3 $PROBEDIR/verify_live_subsonic.py --env /nonexistent --strict || SUBSONICFAILS=$((SUBSONICFAILS+1))
+    run_check "$2 Subsonic" env AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$SUBSONICKEY" AMPACHE_USER=admin \
+      python3 $PROBEDIR/verify_live_subsonic.py --env /nonexistent --strict
   done
 done
 
-echo
-echo "SUBSONIC PROBE: $SUBSONICFAILS structure(s) failed"
-
-echo
-if [ -s $CATALOGFILTERLOG ]; then
-  echo "CATALOG FILTER CHECK: a new catalog was not visible on:"
-  cat $CATALOGFILTERLOG
-else
-  echo "CATALOG FILTER CHECK: every new catalog was visible"
-fi
-
-# Jellyfin, DAAP, UPnP and WebDAV probe against each structure (skipped per protocol while its backend is off)
-
-PROTOCOLFAILS=0
-
+# Jellyfin, DAAP, UPnP and WebDAV (--require makes a protocol whose backend is off a failure)
 for PHPVER in $PHPVERSIONS; do
   PHPTAG=`echo $PHPVER | tr -d '.'`
   for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
     set -- $LAYOUT
-    echo
-    echo "Testing $RELEASEVERSION $2 protocols"
-    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_USER=admin AMPACHE_PASSWORD="$AMPACHEPASSWORD" \
-      python3 $PROBEDIR/verify_live_protocols.py --env /nonexistent --strict --require || PROTOCOLFAILS=$((PROTOCOLFAILS+1))
+    run_check "$2 protocols" env AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_USER=admin AMPACHE_PASSWORD="$AMPACHEPASSWORD" \
+      python3 $PROBEDIR/verify_live_protocols.py --env /nonexistent --strict --require
   done
 done
-
-echo
-echo "PROTOCOL PROBE: $PROTOCOLFAILS structure(s) failed"
 
 # Declared errors, access levels and config-file feature gates: the probe switches each gate off in the container's config,
 # expects access denied, and restores the file. The four verify_* accounts reach the level checks.
-
-GATEFAILS=0
-
 for PHPVER in $PHPVERSIONS; do
   PHPTAG=`echo $PHPVER | tr -d '.'`
   for LAYOUT in "1${PHPTAG}80 php${PHPTAG} /var/www/html/config/ampache.cfg.php" \
@@ -428,56 +417,78 @@ for PHPVER in $PHPVERSIONS; do
                 "1${PHPTAG}82 php${PHPTAG}_client /var/www/html/config/ampache.cfg.php"
   do
     set -- $LAYOUT
-    echo
-    echo "Testing $RELEASEVERSION $2 errors, levels and config gates"
     GATEKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
-    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$GATEKEY" AMPACHE_USER=admin \
-    AMPACHE_LEVEL_GUEST_NAME=verify_guest AMPACHE_LEVEL_GUEST_PASSWORD="$AMPACHEPASSWORD" \
-    AMPACHE_LEVEL_USER_NAME=verify_user AMPACHE_LEVEL_USER_PASSWORD="$AMPACHEPASSWORD" \
-    AMPACHE_LEVEL_CONTENT_MANAGER_NAME=verify_cm AMPACHE_LEVEL_CONTENT_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
-    AMPACHE_LEVEL_MANAGER_NAME=verify_manager AMPACHE_LEVEL_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
+    run_check "$2 errors, levels and config gates" env AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$GATEKEY" AMPACHE_USER=admin \
+      AMPACHE_LEVEL_GUEST_NAME=verify_guest AMPACHE_LEVEL_GUEST_PASSWORD="$AMPACHEPASSWORD" \
+      AMPACHE_LEVEL_USER_NAME=verify_user AMPACHE_LEVEL_USER_PASSWORD="$AMPACHEPASSWORD" \
+      AMPACHE_LEVEL_CONTENT_MANAGER_NAME=verify_cm AMPACHE_LEVEL_CONTENT_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
+      AMPACHE_LEVEL_MANAGER_NAME=verify_manager AMPACHE_LEVEL_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
       python3 $PROBEDIR/verify_live_errors.py --env /nonexistent --strict --config-gates --yes \
-        --config-file "$3" --config-container "release-test8-test8ampache$(echo $2 | sed 's/^php//')-1" || GATEFAILS=$((GATEFAILS+1))
+        --config-file "$3" --config-container "release-test8-test8ampache$(echo $2 | sed 's/^php//')-1"
   done
 done
 
-echo
-echo "ERROR PROBE: $GATEFAILS structure(s) failed"
-
 # XML against JSON: every read action must carry the same data in both formats
-
-XMLFAILS=0
-
 for PHPVER in $PHPVERSIONS; do
   PHPTAG=`echo $PHPVER | tr -d '.'`
   for LAYOUT in "1${PHPTAG}80 php${PHPTAG}" "1${PHPTAG}81 php${PHPTAG}_squashed" "1${PHPTAG}82 php${PHPTAG}_client"; do
     set -- $LAYOUT
-    echo
-    echo "Testing $RELEASEVERSION $2 XML against JSON"
     XMLKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
-    AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$XMLKEY" AMPACHE_USER=admin \
-      python3 $PROBEDIR/verify_live_xml.py --env /nonexistent --strict || XMLFAILS=$((XMLFAILS+1))
+    run_check "$2 XML against JSON" env AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$XMLKEY" AMPACHE_USER=admin \
+      python3 $PROBEDIR/verify_live_xml.py --env /nonexistent --strict
+  done
+done
+
+# Errors Ampache itself logged; the containers have no outbound access, so a failed Cover Art Archive fetch is expected
+IGNOREDERRORS='Cover Art Archive result'
+AMPACHEERRORS=$(cat $AMPACHEDIR/docker/log/8*.log | grep Error | grep -v "$IGNOREDERRORS")
+if [ -n "$AMPACHEERRORS" ]; then
+  echo "FAIL Ampache log errors"
+  echo "$AMPACHEERRORS" | sed 's/^/       /'
+  CHECKFAILURES=$((CHECKFAILURES+1))
+  echo "Ampache log errors" >> "$CHECKLOGDIR/failed"
+else
+  echo "OK   Ampache log errors"
+fi
+
+# Apache errors, each with the requests logged in the same container during that second (the startup notices are dropped)
+# A negotiation error names the file it wanted, so its requests are narrowed to the ones for that path
+apache_problems() {
+  docker exec -u root $1 sh -c '
+    grep -vE "AH00558|AH00163|AH00094" /var/log/apache2/error.log | while IFS= read -r line; do
+      echo "$line"
+      path=$(echo "$line" | sed -n "s#.*matching request: /var/www/html/public\(/[^ ]*\).*#\1#p")
+      stamp=$(echo "$line" | sed -E "s#^\[[A-Za-z]+ ([A-Za-z]+) ([0-9]+) ([0-9:]+)\.[0-9]+ ([0-9]+)\].*#\2/\1/\4:\3#")
+      if [ -n "$path" ]; then
+        grep -F "[$stamp " /var/log/apache2/other_vhosts_access.log | grep -F "$path" | head -3 | sed "s/^/  request: /"
+      else
+        grep -F "[$stamp " /var/log/apache2/other_vhosts_access.log | head -3 | sed "s/^/  around: /"
+      fi
+    done'
+}
+
+for PHPVER in $PHPVERSIONS; do
+  PHPTAG=`echo $PHPVER | tr -d '.'`
+  for CONTAINER in test8ampache${PHPTAG} test8ampache${PHPTAG}_squashed test8ampache${PHPTAG}_client; do
+    APACHEERRORS=$(apache_problems release-test8-${CONTAINER}-1)
+    if [ -n "$APACHEERRORS" ]; then
+      echo "FAIL $CONTAINER apache errors"
+      echo "$APACHEERRORS" | sed 's/^/       /'
+      CHECKFAILURES=$((CHECKFAILURES+1))
+      echo "$CONTAINER apache errors" >> "$CHECKLOGDIR/failed"
+    else
+      echo "OK   $CONTAINER apache errors"
+    fi
   done
 done
 
 echo
-echo "XML PROBE: $XMLFAILS structure(s) failed"
-
-echo "PRINT ERRORS"
-cat $AMPACHEDIR/docker/log/8*.log | grep Error
-
-echo
-echo "DOCKER APACHE ERRORS LOG"
-for PHPVER in $PHPVERSIONS; do
-  PHPTAG=`echo $PHPVER | tr -d '.'`
-
-  echo
-  echo "test8ampache${PHPTAG}"
-  docker exec -u root -it release-test8-test8ampache${PHPTAG}-1 cat /var/log/apache2/error.log
-  echo
-  echo "test8ampache${PHPTAG}_squashed"
-  docker exec -u root -it release-test8-test8ampache${PHPTAG}_squashed-1 cat /var/log/apache2/error.log
-  echo
-  echo "test8ampache${PHPTAG}_client"
-  docker exec -u root -it release-test8-test8ampache${PHPTAG}_client-1 cat /var/log/apache2/error.log
-done
+if [ $CHECKFAILURES -eq 0 ]; then
+  echo "RELEASE TEST $RELEASEVERSION: every check passed, $CHECKWARNINGS with warnings"
+else
+  echo "RELEASE TEST $RELEASEVERSION: $CHECKFAILURES check(s) failed, $CHECKWARNINGS with warnings"
+  sed 's/^/  FAIL /' "$CHECKLOGDIR/failed"
+fi
+[ -s "$CHECKLOGDIR/warned" ] && sed 's/^/  WARN /' "$CHECKLOGDIR/warned"
+rm -rf "$CHECKLOGDIR"
+[ $CHECKFAILURES -eq 0 ]
