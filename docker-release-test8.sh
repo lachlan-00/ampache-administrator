@@ -316,6 +316,7 @@ echo "PLAYWRIGHT UI SMOKE TEST: $PLAYWRIGHTFAILS structure(s) failed"
 
 SUBSONICFAILS=0
 VERIFYDIR=$AMPACHEDIR/ampache-develop/resources/scripts/api-docs
+PROBEDIR=$AMPACHEDIR/api-verify
 
 # A fresh install has no smartlist, so the probes below would skip smartlist, smartlist_songs and their REST routes
 # smartlist_create refuses a name that already exists, so seeding twice is harmless
@@ -346,7 +347,7 @@ for PHPVER in $PHPVERSIONS; do
     echo "Testing $RELEASEVERSION $2 Subsonic"
     SUBSONICKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
     AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$SUBSONICKEY" AMPACHE_USER=admin \
-      python3 $VERIFYDIR/verify_live_subsonic.py --env /nonexistent --strict || SUBSONICFAILS=$((SUBSONICFAILS+1))
+      python3 $PROBEDIR/verify_live_subsonic.py --env /nonexistent --strict || SUBSONICFAILS=$((SUBSONICFAILS+1))
   done
 done
 
@@ -372,7 +373,7 @@ for PHPVER in $PHPVERSIONS; do
     echo
     echo "Testing $RELEASEVERSION $2 protocols"
     AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_USER=admin AMPACHE_PASSWORD="$AMPACHEPASSWORD" \
-      python3 $VERIFYDIR/verify_live_protocols.py --env /nonexistent --strict --require || PROTOCOLFAILS=$((PROTOCOLFAILS+1))
+      python3 $PROBEDIR/verify_live_protocols.py --env /nonexistent --strict --require || PROTOCOLFAILS=$((PROTOCOLFAILS+1))
   done
 done
 
@@ -399,7 +400,7 @@ for PHPVER in $PHPVERSIONS; do
     AMPACHE_LEVEL_USER_NAME=verify_user AMPACHE_LEVEL_USER_PASSWORD="$AMPACHEPASSWORD" \
     AMPACHE_LEVEL_CONTENT_MANAGER_NAME=verify_cm AMPACHE_LEVEL_CONTENT_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
     AMPACHE_LEVEL_MANAGER_NAME=verify_manager AMPACHE_LEVEL_MANAGER_PASSWORD="$AMPACHEPASSWORD" \
-      python3 $VERIFYDIR/verify_live_errors.py --env /nonexistent --strict --config-gates --yes \
+      python3 $PROBEDIR/verify_live_errors.py --env /nonexistent --strict --config-gates --yes \
         --config-file "$3" --config-container "release-test8-test8ampache$(echo $2 | sed 's/^php//')-1" || GATEFAILS=$((GATEFAILS+1))
   done
 done
@@ -419,7 +420,7 @@ for PHPVER in $PHPVERSIONS; do
     echo "Testing $RELEASEVERSION $2 XML against JSON"
     XMLKEY=$(python3 $AMPACHEDIR/python/release_test6.py http://${LOCALIP}:$1 $AMPACHEPASSWORD admin)
     AMPACHE_HOST="http://${LOCALIP}:$1" AMPACHE_APIKEY="$XMLKEY" AMPACHE_USER=admin \
-      python3 $VERIFYDIR/verify_live_xml.py --env /nonexistent --strict || XMLFAILS=$((XMLFAILS+1))
+      python3 $PROBEDIR/verify_live_xml.py --env /nonexistent --strict || XMLFAILS=$((XMLFAILS+1))
   done
 done
 
