@@ -4,6 +4,15 @@ RELEASEBRANCH="patch7"
 AMPACHEDIR=$PWD
 COMPOSERPATH="/usr/local/bin/composer"
 
+# copies a directory without any live .htaccess that has an .htaccess.dist beside it; only the .dist is wanted
+copy_public() {
+  excludes=$(mktemp)
+  (cd "$1" && find . -name .htaccess | while read -r f; do [ -f "$f.dist" ] && echo "$f"; done) > "$excludes"
+  mkdir -p "$2"
+  tar -C "$1" -cf - -X "$excludes" . | tar -C "$2" -xvf -
+  rm -f "$excludes"
+}
+
 if [ ! -f $COMPOSERPATH ]; then
   COMPOSERPATH="$AMPACHEDIR/docker/composer"
   wget -q -O $COMPOSERPATH https://getcomposer.org/download/latest-stable/composer.phar
@@ -41,7 +50,7 @@ cp -rfv $AMPACHEDIR/ampache-patch7/tests/* $AMPACHEDIR/ampache-squashed7/tests/
 #copy public back over the top
 # "public/." rather than "public/*" so the .htaccess files come across too -
 # the glob skips dotfiles, which is why they used to drift from the patch branch
-cp -rfv $AMPACHEDIR/ampache-patch7/public/. $AMPACHEDIR/ampache-squashed7/
+copy_public $AMPACHEDIR/ampache-patch7/public $AMPACHEDIR/ampache-squashed7
 
 rm -rf $AMPACHEDIR/ampache-squashed7/channel
 rm -f $AMPACHEDIR/ampache-squashed7/channel.php

@@ -4,6 +4,15 @@ RELEASEBRANCH="patch7"
 AMPACHEDIR=$PWD
 COMPOSERPATH="/usr/local/bin/composer"
 
+# copies a directory without any live .htaccess that has an .htaccess.dist beside it; only the .dist is wanted
+copy_public() {
+  excludes=$(mktemp)
+  (cd "$1" && find . -name .htaccess | while read -r f; do [ -f "$f.dist" ] && echo "$f"; done) > "$excludes"
+  mkdir -p "$2"
+  tar -C "$1" -cf - -X "$excludes" . | tar -C "$2" -xvf -
+  rm -f "$excludes"
+}
+
 if [ ! -f $COMPOSERPATH ]; then
   COMPOSERPATH="$AMPACHEDIR/docker/composer"
   wget -q -O $COMPOSERPATH https://getcomposer.org/download/latest-stable/composer.phar
@@ -56,19 +65,19 @@ cp -rfv $AMPACHEDIR/ampache-patch7/tests/* $AMPACHEDIR/ampache-client7/tests/
 # glob skips dotfiles, which is why they used to drift from the patch branch
 cp -fv $AMPACHEDIR/ampache-patch7/public/*.php $AMPACHEDIR/ampache-client7/public/client/
 cp -fv $AMPACHEDIR/ampache-patch7/public/.htaccess.dist $AMPACHEDIR/ampache-client7/public/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/admin/. $AMPACHEDIR/ampache-client7/public/admin/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/daap/. $AMPACHEDIR/ampache-client7/public/daap/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/play/. $AMPACHEDIR/ampache-client7/public/play/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/rest/. $AMPACHEDIR/ampache-client7/public/rest/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/server/. $AMPACHEDIR/ampache-client7/public/server/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/upnp/. $AMPACHEDIR/ampache-client7/public/upnp/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/webdav/. $AMPACHEDIR/ampache-client7/public/webdav/
+copy_public $AMPACHEDIR/ampache-patch7/public/admin $AMPACHEDIR/ampache-client7/public/admin
+copy_public $AMPACHEDIR/ampache-patch7/public/daap $AMPACHEDIR/ampache-client7/public/daap
+copy_public $AMPACHEDIR/ampache-patch7/public/play $AMPACHEDIR/ampache-client7/public/play
+copy_public $AMPACHEDIR/ampache-patch7/public/rest $AMPACHEDIR/ampache-client7/public/rest
+copy_public $AMPACHEDIR/ampache-patch7/public/server $AMPACHEDIR/ampache-client7/public/server
+copy_public $AMPACHEDIR/ampache-patch7/public/upnp $AMPACHEDIR/ampache-client7/public/upnp
+copy_public $AMPACHEDIR/ampache-patch7/public/webdav $AMPACHEDIR/ampache-client7/public/webdav
 # client subfolder
-cp -rfv $AMPACHEDIR/ampache-patch7/public/dist/. $AMPACHEDIR/ampache-client7/public/client/dist/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/images/. $AMPACHEDIR/ampache-client7/public/client/images/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/lib/. $AMPACHEDIR/ampache-client7/public/client/lib/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/templates/. $AMPACHEDIR/ampache-client7/public/client/templates/
-cp -rfv $AMPACHEDIR/ampache-patch7/public/themes/. $AMPACHEDIR/ampache-client7/public/client/themes/
+copy_public $AMPACHEDIR/ampache-patch7/public/dist $AMPACHEDIR/ampache-client7/public/client/dist
+copy_public $AMPACHEDIR/ampache-patch7/public/images $AMPACHEDIR/ampache-client7/public/client/images
+copy_public $AMPACHEDIR/ampache-patch7/public/lib $AMPACHEDIR/ampache-client7/public/client/lib
+copy_public $AMPACHEDIR/ampache-patch7/public/templates $AMPACHEDIR/ampache-client7/public/client/templates
+copy_public $AMPACHEDIR/ampache-patch7/public/themes $AMPACHEDIR/ampache-client7/public/client/themes
 
 cd $AMPACHEDIR
 

@@ -272,8 +272,9 @@ seed_ampache() {
 
 # Every check below prints OK, WARN (passed, but its output says something was skipped or unsure) or FAIL with its full output
 # $1 is the label, the rest is the command (env VAR=value ... for its environment)
-WARNPATTERN='skip|warn|no error returned|not run|unavailable'
-WARNIGNORE='^$'
+WARNPATTERN='skipped|skipping|\bskip\b|warn|no error returned|not run|unavailable'
+# a zero skip count, and the API3-6 notes: those versions are frozen and never gain an error
+WARNIGNORE='^$|(^|[^0-9])0 protocol\(s\) skipped|note API[3-6] .*no error returned'
 CHECKLOGDIR=$(mktemp -d)
 CHECKFAILURES=0
 CHECKWARNINGS=0

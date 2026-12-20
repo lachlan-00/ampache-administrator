@@ -4,6 +4,15 @@ RELEASEBRANCH="patch8"
 AMPACHEDIR=$PWD
 COMPOSERPATH="/usr/local/bin/composer"
 
+# copies a directory without any live .htaccess that has an .htaccess.dist beside it; only the .dist is wanted
+copy_public() {
+  excludes=$(mktemp)
+  (cd "$1" && find . -name .htaccess | while read -r f; do [ -f "$f.dist" ] && echo "$f"; done) > "$excludes"
+  mkdir -p "$2"
+  tar -C "$1" -cf - -X "$excludes" . | tar -C "$2" -xvf -
+  rm -f "$excludes"
+}
+
 if [ ! -f $COMPOSERPATH ]; then
   COMPOSERPATH="$AMPACHEDIR/docker/composer"
   wget -q -O $COMPOSERPATH https://getcomposer.org/download/latest-stable/composer.phar
@@ -65,22 +74,22 @@ cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/tests/* $AMPACHEDIR/ampache-client8/t
 # glob skips dotfiles, which is why they used to drift from the patch branch
 cp -fv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/*.php $AMPACHEDIR/ampache-client8/public/client/
 cp -fv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/.htaccess.dist $AMPACHEDIR/ampache-client8/public/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/admin/. $AMPACHEDIR/ampache-client8/public/admin/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/daap/. $AMPACHEDIR/ampache-client8/public/daap/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/jellyfin/. $AMPACHEDIR/ampache-client8/public/jellyfin/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/oidc/. $AMPACHEDIR/ampache-client8/public/oidc/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/rest/. $AMPACHEDIR/ampache-client8/public/rest/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/server/. $AMPACHEDIR/ampache-client8/public/server/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/upnp/. $AMPACHEDIR/ampache-client8/public/upnp/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/webdav/. $AMPACHEDIR/ampache-client8/public/webdav/
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/admin $AMPACHEDIR/ampache-client8/public/admin
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/daap $AMPACHEDIR/ampache-client8/public/daap
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/jellyfin $AMPACHEDIR/ampache-client8/public/jellyfin
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/oidc $AMPACHEDIR/ampache-client8/public/oidc
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/rest $AMPACHEDIR/ampache-client8/public/rest
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/server $AMPACHEDIR/ampache-client8/public/server
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/upnp $AMPACHEDIR/ampache-client8/public/upnp
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/webdav $AMPACHEDIR/ampache-client8/public/webdav
 # client subfolder
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/dist/. $AMPACHEDIR/ampache-client8/public/client/dist/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/images/. $AMPACHEDIR/ampache-client8/public/client/images/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/lib/. $AMPACHEDIR/ampache-client8/public/client/lib/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/m/. $AMPACHEDIR/ampache-client8/public/client/m/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/play/. $AMPACHEDIR/ampache-client8/public/client/play/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/templates/. $AMPACHEDIR/ampache-client8/public/client/templates/
-cp -rfv $AMPACHEDIR/ampache-$RELEASEBRANCH/public/themes/. $AMPACHEDIR/ampache-client8/public/client/themes/
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/dist $AMPACHEDIR/ampache-client8/public/client/dist
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/images $AMPACHEDIR/ampache-client8/public/client/images
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/lib $AMPACHEDIR/ampache-client8/public/client/lib
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/m $AMPACHEDIR/ampache-client8/public/client/m
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/play $AMPACHEDIR/ampache-client8/public/client/play
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/templates $AMPACHEDIR/ampache-client8/public/client/templates
+copy_public $AMPACHEDIR/ampache-$RELEASEBRANCH/public/themes $AMPACHEDIR/ampache-client8/public/client/themes
 
 cd $AMPACHEDIR
 
