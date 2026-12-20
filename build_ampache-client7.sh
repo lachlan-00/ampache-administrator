@@ -5,12 +5,13 @@ AMPACHEDIR=$PWD
 COMPOSERPATH="/usr/local/bin/composer"
 
 # copies a directory without any live .htaccess that has an .htaccess.dist beside it; only the .dist is wanted
+# a per-file cp keeps the mode of a file that already exists, which a tar extract would reset
 copy_public() {
-  excludes=$(mktemp)
-  (cd "$1" && find . -name .htaccess | while read -r f; do [ -f "$f.dist" ] && echo "$f"; done) > "$excludes"
   mkdir -p "$2"
-  tar -C "$1" -cf - -X "$excludes" . | tar -C "$2" -xvf -
-  rm -f "$excludes"
+  (cd "$1" && find . -type f | while read -r f; do
+    case "$f" in */.htaccess|./.htaccess) [ -f "$f.dist" ] && continue ;; esac
+    cp -fv --parents "$f" "$2"
+  done)
 }
 
 if [ ! -f $COMPOSERPATH ]; then
