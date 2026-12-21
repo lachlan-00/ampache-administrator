@@ -285,7 +285,7 @@ run_check() {
   CHECKNUMBER=$((CHECKNUMBER+1))
   CHECKOUT=$CHECKLOGDIR/$CHECKNUMBER.log
   if "$@" > "$CHECKOUT" 2>&1; then
-    CHECKWARN=$(grep -iE "$WARNPATTERN" "$CHECKOUT" | grep -ivE "$WARNIGNORE")
+    CHECKWARN=$(grep -iE "${CHECKWARNPATTERN:-$WARNPATTERN}" "$CHECKOUT" | grep -ivE "$WARNIGNORE")
     if [ -n "$CHECKWARN" ]; then
       echo "WARN $CHECKLABEL"
       echo "$CHECKWARN" | sed 's/^/       /'
@@ -302,6 +302,13 @@ run_check() {
   fi
 }
 
+# The harness prints every response it saves, and those carry words like skipped_times, so only its own notices count as warnings
+run_harness_check() {
+  CHECKWARNPATTERN='^SKIPPED FLOWS|^WARN:'
+  run_check "$@"
+  CHECKWARNPATTERN=
+}
+
 # Run the API test harness against each structure
 
 for PHPVER in $PHPVERSIONS; do
@@ -313,17 +320,17 @@ for PHPVER in $PHPVERSIONS; do
   #release-test8-test8ampache$PHPTAG
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}.log
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTPUBLIC} release-test8-test8ampache${PHPTAG}-1 "$CLICOMMANDROOT" php${PHPTAG})
-  run_check "php${PHPTAG} API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} "$DEMOPASSWORD" admin 1 $APIVERSION 8
+  run_harness_check "php${PHPTAG} API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTPUBLIC} "$DEMOPASSWORD" admin 1 $APIVERSION 8
 
   #release-test8-test8ampache${PHPTAG}_squashed
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}s.log
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTSQUASHED} release-test8-test8ampache${PHPTAG}_squashed-1 "$CLICOMMANDSQUASHED" php${PHPTAG}_squashed)
-  run_check "php${PHPTAG}_squashed API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} "$DEMOPASSWORD" admin 1 $APIVERSION 8
+  run_harness_check "php${PHPTAG}_squashed API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTSQUASHED} "$DEMOPASSWORD" admin 1 $APIVERSION 8
 
   #release-test8-test8ampache${PHPTAG}_client
   cat /dev/null > $AMPACHEDIR/docker/log/8php${PHPTAG}c.log
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTCLIENT} release-test8-test8ampache${PHPTAG}_client-1 "$CLICOMMANDROOT" php${PHPTAG}_client)
-  run_check "php${PHPTAG}_client API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} "$DEMOPASSWORD" admin 1 $APIVERSION 8
+  run_harness_check "php${PHPTAG}_client API harness" python3 $AMPACHEDIR/python/build_all8.py http://${LOCALIP}:${PORTCLIENT} "$DEMOPASSWORD" admin 1 $APIVERSION 8
 done
 
 rm -rf "$DISPOSABLEDIR"
