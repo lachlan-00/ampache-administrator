@@ -35,13 +35,31 @@ sudo chown $USER:33 -R $AMPACHEDIR/ampache-test/docker/log
 
 docker container stop ampache-test-ampachetest-1
 
-cd $AMPACHEDIR/ampache-test && docker-compose up -d --build
+cd $AMPACHEDIR/ampache-test && docker compose up -d --build
 
 # recreate the DB
 #mysql -u root -e "CREATE DATABASE ampachetest;"
 
 echo "wake up ampache-test!"
-sleep 7
+CONTAINER="ampache-test-ampachetest-1"
+if [ "$(docker inspect -f '{{.State.Running}}' $CONTAINER 2>/dev/null)" != "true" ]; then
+  echo "$CONTAINER is not running, starting it"
+  docker start $CONTAINER
+fi
+# wait up to 60 seconds for the test server to answer
+READY=0
+for i in $(seq 1 30); do
+  if curl -s -o /dev/null -m 2 http://localhost:8989; then
+    READY=1
+    break
+  fi
+  sleep 2
+done
+if [ "$READY" != "1" ]; then
+  echo "ERROR: $CONTAINER is not answering on http://localhost:8989, stopping"
+  docker logs --tail 20 $CONTAINER
+  exit 1
+fi
 
 # Clean up the log files
 docker exec -u root ampache-test-ampachetest-1 sh -c '[ -f /var/log/apache2/error.log ] && : > /var/log/apache2/error.log'

@@ -43,7 +43,7 @@ read DATABASEPASSWORD
 
 # Shutdown stack
 
-docker-compose -p "release-test8" down -v
+docker compose -p "release-test8" down -v
 
 if [ ! -d $AMPACHEDIR/release-test ]; then
   mkdir $AMPACHEDIR/release-test
@@ -100,7 +100,7 @@ for PHPVER in $PHPVERSIONS; do
   COMPOSEFILES="$COMPOSEFILES -f docker/test8-docker-compose${PHPTAG}.yml -f docker/test8-docker-compose${PHPTAG}_squashed.yml -f docker/test8-docker-compose${PHPTAG}_client.yml"
 done
 
-docker-compose -p "release-test8" $COMPOSEFILES up -d --build
+docker compose -p "release-test8" $COMPOSEFILES up -d --build
 
 # Install DB and add the admin user
 #

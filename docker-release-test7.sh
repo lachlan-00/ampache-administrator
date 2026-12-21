@@ -42,7 +42,7 @@ read DATABASEPASSWORD
 
 # Shutdown stack
 
-docker-compose -p "release-test7" down -v
+docker compose -p "release-test7" down -v
 
 if [ ! -d $AMPACHEDIR/release-test ]; then
   mkdir $AMPACHEDIR/release-test
@@ -99,7 +99,7 @@ for PHPVER in $PHPVERSIONS; do
   COMPOSEFILES="$COMPOSEFILES -f docker/test7-docker-compose${PHPTAG}.yml -f docker/test7-docker-compose${PHPTAG}_squashed.yml -f docker/test7-docker-compose${PHPTAG}_client.yml"
 done
 
-docker-compose -p "release-test7" $COMPOSEFILES up -d --build
+docker compose -p "release-test7" $COMPOSEFILES up -d --build
 
 # Install DB and add the admin user
 #
@@ -113,6 +113,19 @@ CLICOMMANDSQUASHED="php /var/www/html/public/bin/cli"
 INSTALLERROOT="php /var/www/html/bin/installer"
 INSTALLERSQUASHED="php /var/www/html/public/bin/installer"
 
+# Any PHP warning/notice/deprecation/fatal printed by an install step is a failure, collected here and reported with the checks
+PHPERRPATTERN='PHP (Warning|Notice|Deprecated|Fatal error|Parse error)|^(Warning|Notice|Deprecated|Fatal error): '
+INSTALLPHPERRORS=""
+install_exec() {
+  INSTALLOUT=$(mktemp)
+  docker exec -u root -it "$@" 2>&1 | tee "$INSTALLOUT"
+  INSTALLFOUND=$(grep -E "$PHPERRPATTERN" "$INSTALLOUT" | tr -d '\r')
+  if [ -n "$INSTALLFOUND" ]; then
+    INSTALLPHPERRORS="${INSTALLPHPERRORS}${INSTALLLABEL}: ${INSTALLFOUND}"$'\n'
+  fi
+  rm -f "$INSTALLOUT"
+}
+
 install_structure() {
   dbtag=$1
   container=$2
@@ -120,13 +133,14 @@ install_structure() {
   installer=$4
   label=$5
 
+  INSTALLLABEL=$label
   echo "INSTALLING $label"
   INSTALLCOMMAND="$installer install -f -U $DATABASEUSER -P $DATABASEPASSWORD -H $LOCALIP -u ${DATABASE}${dbtag} -p $DATABASE -d $DATABASE"
-  docker exec -u root -it $container ${INSTALLCOMMAND}${dbtag}
-  docker exec -u root -it $container $clicmd admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
-  docker exec -u root -it $container $clicmd admin:updateDatabase -e
+  install_exec $container ${INSTALLCOMMAND}${dbtag}
+  install_exec $container $clicmd admin:addUser admin -p "$AMPACHEPASSWORD" -e admin@ampache.dev -l 100
+  install_exec $container $clicmd admin:updateDatabase -e
   # the zip ships only the .dist files, the docker image copies them to .htaccess and the rest/play rewrites need that
-  docker exec -u root -it $container $installer htaccess -e
+  install_exec $container $installer htaccess -e
 }
 
 for PHPVER in $PHPVERSIONS; do
@@ -220,6 +234,7 @@ WARNIGNORE='^$|(^|[^0-9])0 protocol\(s\) skipped|note API[3-6] .*no error return
 CHECKLOGDIR=$(mktemp -d)
 CHECKFAILURES=0
 CHECKWARNINGS=0
+
 CHECKNUMBER=0
 run_check() {
   CHECKLABEL=$1
@@ -267,6 +282,16 @@ for PHPVER in $PHPVERSIONS; do
   DEMOPASSWORD=$(seed_ampache http://${LOCALIP}:${PORTCLIENT})
   run_check "php${PHPTAG}_client API harness" python3 $AMPACHEDIR/python/build_all7.py http://${LOCALIP}:${PORTCLIENT} "$DEMOPASSWORD" admin 1 $APIVERSION
 done
+
+# PHP warnings printed while installing
+if [ -n "$INSTALLPHPERRORS" ]; then
+  echo "FAIL PHP errors during install"
+  echo "$INSTALLPHPERRORS" | sed '/^$/d; s/^/       /'
+  CHECKFAILURES=$((CHECKFAILURES+1))
+  echo "PHP errors during install" >> "$CHECKLOGDIR/failed"
+else
+  echo "OK   PHP errors during install"
+fi
 
 # Errors Ampache itself logged; the containers have no outbound access, so a failed Cover Art Archive fetch is expected
 IGNOREDERRORS='Cover Art Archive result'

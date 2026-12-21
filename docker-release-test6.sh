@@ -25,7 +25,7 @@ read DATABASEPASSWORD
 
 # Shutdown stack
 
-docker-compose -p "release-test6" down -v
+docker compose -p "release-test6" down -v
 
 if [ ! -d $AMPACHEDIR/release-test ]; then
   mkdir $AMPACHEDIR/release-test
@@ -182,7 +182,7 @@ sudo chmod 775 $AMPACHEDIR/release-test/6/php83_squashed
 
 # ReLaunch all the containers
 
-docker-compose -p "release-test6" \
+docker compose -p "release-test6" \
  -f docker/test-docker-compose74.yml -f docker/test-docker-compose74_squashed.yml \
  -f docker/test-docker-compose80.yml -f docker/test-docker-compose80_squashed.yml \
  -f docker/test-docker-compose81.yml -f docker/test-docker-compose81_squashed.yml \

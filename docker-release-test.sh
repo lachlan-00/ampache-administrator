@@ -28,7 +28,7 @@ read DATABASEPASSWORD
 
 # Shutdown stack
 
-docker-compose -p "release-test" down -v
+docker compose -p "release-test" down -v
 
 # remove the old release
 rm -rf $AMPACHEDIR/release-test/php*
@@ -146,7 +146,7 @@ chmod 775 $AMPACHEDIR/release-test/php82_squashed
 
 # ReLaunch all the containers
 
-docker-compose -p "release-test" -f docker/test-docker-compose74.yml -f docker/test-docker-compose74_squashed.yml -f docker/test-docker-compose80.yml -f docker/test-docker-compose80_squashed.yml -f docker/test-docker-compose81.yml -f docker/test-docker-compose81_squashed.yml -f docker/test-docker-compose82.yml -f docker/test-docker-compose82_squashed.yml up -d --build
+docker compose -p "release-test" -f docker/test-docker-compose74.yml -f docker/test-docker-compose74_squashed.yml -f docker/test-docker-compose80.yml -f docker/test-docker-compose80_squashed.yml -f docker/test-docker-compose81.yml -f docker/test-docker-compose81_squashed.yml -f docker/test-docker-compose82.yml -f docker/test-docker-compose82_squashed.yml up -d --build
 
 # Install DB and add the admin user
 

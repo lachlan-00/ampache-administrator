@@ -61,7 +61,7 @@ fi
 
 
 # Launch all the containers
-docker-compose -p "ampache77" \
+docker compose -p "ampache77" \
  -f docker/docker-compose82.yml -f docker/docker-compose82_squashed.yml -f docker/docker-compose82_client.yml \
  -f docker/docker-compose83.yml -f docker/docker-compose83_squashed.yml -f docker/docker-compose83_client.yml \
  -f docker/docker-compose84.yml -f docker/docker-compose84_squashed.yml -f docker/docker-compose84_client.yml \
