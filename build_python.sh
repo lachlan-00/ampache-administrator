@@ -156,6 +156,13 @@ fi
 # leave the database in the seeded state
 reset_database
 
+echo
+echo "===== ERROR SUMMARY ====="
+printf "%-16s %8s %8s\n" "version" "apache" "ampache"
+for LABEL in $LABELS; do
+  printf "%-16s %8s %8s\n" "$LABEL" "$(grep -c . "$RUNLOGDIR/$LABEL.apache.log")" "$(grep -c Error "$RUNLOGDIR/$LABEL.ampache.log")"
+done
+
 for LABEL in $LABELS; do
   echo
   echo "===== $LABEL: DOCKER APACHE ERRORS LOG ====="
