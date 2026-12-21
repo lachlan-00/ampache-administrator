@@ -1,5 +1,3 @@
-version: '3'
-
 services:
   test8ampache86_client:
     build:

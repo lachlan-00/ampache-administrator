@@ -1,5 +1,3 @@
-version: '3'
-
 services:
   testampache74_squashed:
     build:

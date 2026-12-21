@@ -1,5 +1,3 @@
-version: '3'
-
 services:
   test8ampache85_squashed:
     build:

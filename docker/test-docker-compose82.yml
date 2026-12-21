@@ -1,5 +1,3 @@
-version: '3'
-
 services:
   testampache82:
     build:
