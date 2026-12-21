@@ -4,6 +4,7 @@ import ampache
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import xmltodict
@@ -38,7 +39,7 @@ DEMOUSERTOKEN = 'e131647f22af624963e273c63659da1451d4e7f52442ec5362e660f9628bd2d
 
 EXAMPLEPLAYLISTNAME = urllib.parse.quote_plus('Example Playlist')
 
-PODCASTFEEDURL = urllib.parse.quote_plus('https://feeds.simplecast.com/kZ0W9vjc')
+PODCASTFEEDURL = urllib.parse.quote_plus('https://pganssle.github.io/test-podcast/podcast.rss?disposable=1')
 
 RADIOSTREAMURL = urllib.parse.quote_plus('https://iheart.4zzz.org.au/4zzz')
 RADIOHOMEURL = urllib.parse.quote_plus('https://4zzzfm.org.au')
@@ -96,6 +97,7 @@ class AmpacheRunner:
         self.ampache_connection = ampache.API()
 
         self.ampache_connection.set_debug(False)
+        self.keep_supported_actions_only()
 
         # Not needed when using a bearer token
         #TOKEN = ampache_connection.encrypt_string('apikey', 'username')
@@ -165,6 +167,35 @@ class AmpacheRunner:
                 return xmltodict.parse(response, attr_prefix='', cdata_key='text')
         else:
             raise ValueError("Unsupported api_format. Use 'json' or 'xml'.")
+
+    def keep_supported_actions_only(self):
+        """Calls to an action the API version does not have are still sent, but never saved as a doc response."""
+        autoload = os.path.join(BUILD_DIR, '..', 'ampache-test', 'ampache', 'vendor', 'autoload.php')
+        code = ('require "' + autoload + '"; $o = []; '
+                'foreach ([3, 4, 5, 6] as $v) { $c = "Ampache\\\\Module\\\\Api\\\\Api$v"; $o[(string) $v] = array_keys($c::METHOD_LIST); } '
+                '$o["8"] = array_keys(Ampache\\Module\\Api\\Api::METHOD_LIST); echo json_encode($o);')
+        try:
+            supported = json.loads(subprocess.check_output(['php', '-r', code], stderr=subprocess.DEVNULL))
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            print("WARN: could not read the API method lists, unsupported actions will be saved as docs")
+            return
+        connection = self.ampache_connection
+        fetch_url = connection.fetch_url
+
+        def fetch_supported(full_url, api_format, method, headers=None):
+            action = re.search(r'[?&]action=([^&]+)', full_url)
+            version = re.search(r'[?&]version=(\d)', full_url)
+            if '/server/' in full_url and action and version and version.group(1) in supported \
+                    and action.group(1) not in supported[version.group(1)]:
+                debug = connection.AMPACHE_DEBUG
+                connection.AMPACHE_DEBUG = False
+                try:
+                    return fetch_url(full_url, api_format, method, headers)
+                finally:
+                    connection.AMPACHE_DEBUG = debug
+            return fetch_url(full_url, api_format, method, headers)
+
+        connection.fetch_url = fetch_supported
 
     @staticmethod
     def first_item(collection):

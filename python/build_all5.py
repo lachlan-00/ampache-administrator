@@ -952,7 +952,7 @@ def ampache4_methods(ampacheConnection, ampache_url, ampache_api, ampache_user, 
         catalog_id = catalogs[0]['id']
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api4/docs/json-responses/podcast_create.json)
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api4/docs/xml-responses/podcast_create.xml)
-    ampacheConnection.podcast_create('https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml', catalog_id)
+    ampacheConnection.podcast_create('https://pganssle.github.io/test-podcast/podcast.rss?disposable=1', catalog_id)
 
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api4/docs/json-responses/podcast_edit.json)
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api4/docs/xml-responses/podcast_edit.xml)
@@ -1692,7 +1692,7 @@ def ampache5_methods(ampacheConnection, ampache_url, ampache_api, ampache_user, 
         catalog_id = catalogs['catalog'][0]['id']
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api5/docs/json-responses/podcast_create.json)
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api5/docs/xml-responses/podcast_create.xml)
-    ampacheConnection.podcast_create('https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml', catalog_id)
+    ampacheConnection.podcast_create('https://pganssle.github.io/test-podcast/podcast.rss?disposable=1', catalog_id)
 
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api5/docs/json-responses/podcast_edit.json)
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api5/docs/xml-responses/podcast_edit.xml)
@@ -2511,7 +2511,7 @@ def ampache6_methods(ampacheConnection, ampache_url, ampache_api, ampache_user, 
         catalog_id = catalogs['catalog'][0]['id']
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api6/docs/json-responses/podcast_create.json)
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api6/docs/xml-responses/podcast_create.xml)
-    ampacheConnection.podcast_create('https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml', catalog_id)
+    ampacheConnection.podcast_create('https://pganssle.github.io/test-podcast/podcast.rss?disposable=1', catalog_id)
 
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api6/docs/json-responses/podcast_edit.json)
     # (https://raw.githubusercontent.com/ampache/python3-ampache/api6/docs/xml-responses/podcast_edit.xml)
@@ -3026,7 +3026,7 @@ def subsonic_methods(ampacheConnection, ampache_url, ampache_api, ampache_user, 
     # Returns an empty <subsonic-response> element on success.
     action = "createPodcastChannel"
     # url
-    params = '&url=https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml'
+    params = '&url=https://pganssle.github.io/test-podcast/podcast.rss?disposable=1'
     fetch_url = base_url + action + base_parameters + params
     ampacheConnection.fetch_url(fetch_url, api_format, action)
 

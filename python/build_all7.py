@@ -45,7 +45,7 @@ CATALOGACTION = 'add_to_catalog'
 
 EXAMPLEPLAYLISTNAME = urllib.parse.quote_plus('Example Playlist')
 
-PODCASTFEEDURL = urllib.parse.quote_plus('https://feeds.simplecast.com/kZ0W9vjc')
+PODCASTFEEDURL = urllib.parse.quote_plus('https://pganssle.github.io/test-podcast/podcast.rss?disposable=1')
 
 RADIOSTREAMURL = urllib.parse.quote_plus('https://iheart.4zzz.org.au/4zzz')
 RADIOHOMEURL = urllib.parse.quote_plus('https://4zzzfm.org.au')

@@ -869,7 +869,7 @@ def ampache4_methods(ampache_connection, ampache_url, ampache_api, ampache_user,
     ampache_connection.podcast_delete(delete_id)
 
     podcast_create = ampache_connection.podcast_create(
-        'https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml', catalog_id)
+        'https://pganssle.github.io/test-podcast/podcast.rss?disposable=1', catalog_id)
     podcast_id = get_id(api_format, 'podcast', podcast_create)
 
     ampache_connection.podcast_edit(podcast_id)
@@ -1373,7 +1373,7 @@ def ampache5_methods(ampache_connection, ampache_url, ampache_api, ampache_user,
     ampache_connection.podcast_delete(delete_id)
 
     podcast_create = ampache_connection.podcast_create(
-        'https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml', catalog_id)
+        'https://pganssle.github.io/test-podcast/podcast.rss?disposable=1', catalog_id)
     podcast_id = get_id(api_format, 'podcast', podcast_create)
 
     ampache_connection.podcast_edit(podcast_id)
@@ -1568,7 +1568,7 @@ def ampache6_methods(ampache_connection: ampache.API, ampache_url, ampache_api, 
     ampache_connection.podcast_delete(delete_id)
 
     podcast_create = ampache_connection.podcast_create(
-        'https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml', catalog_id)
+        'https://pganssle.github.io/test-podcast/podcast.rss?disposable=1', catalog_id)
     podcast_id = get_id(api_format, 'podcast', podcast_create)
 
     share_create = ampache_connection.share_create(single_song, 'song', False, 7)
@@ -2614,7 +2614,7 @@ def subsonic_methods(ampache_connection, ampache_url, ampache_api, ampache_user,
     # Returns an empty <subsonic-response> element on success.
     action = "createPodcastChannel"
     # url
-    params = '&url=https://www.abc.net.au/radio/programs/trace/feed/8597522/podcast.xml'
+    params = '&url=https://pganssle.github.io/test-podcast/podcast.rss?disposable=1'
     fetch_url = base_url + action + base_parameters + params
     ampache_connection.fetch_url(fetch_url, api_format, action)
 
