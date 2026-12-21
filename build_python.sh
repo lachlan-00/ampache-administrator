@@ -117,68 +117,61 @@ reset_database() {
 # make sure the ampache log is writable by apache and the cli
 docker exec -u root ampache-test-ampachetest-1 sh -c 'mkdir -p /var/log/ampache && touch /var/log/ampache/ampache-test.log && chmod -R a+rwX /var/log/ampache'
 
-# Clean up the log files
-docker exec -u root ampache-test-ampachetest-1 sh -c '[ -f /var/log/apache2/error.log ] && : > /var/log/apache2/error.log'
-docker exec -u root ampache-test-ampachetest-1 sh -c '[ -f /var/log/ampache/ampache-test.log ] && : > /var/log/ampache/ampache-test.log'
+# each version gets a fresh pair of logs, saved under its own label so the report can show them separately
+RUNLOGDIR=$AMPACHEDIR/ampache-test/docker/log/runs
+rm -rf "$RUNLOGDIR"
+mkdir -p "$RUNLOGDIR"
+LABELS=""
+
+clear_logs() {
+  docker exec -u root $CONTAINER sh -c ': > /var/log/apache2/error.log; : > /var/log/ampache/ampache-test.log'
+}
+
+# usage: run_version <label> <build_all8.py argument>
+run_version() {
+  LABEL=$1
+  clear_logs
+  reset_database
+  echo "START $LABEL"
+  python3 ./build_all8.py $2
+  echo "DONE $LABEL"
+  docker exec -u root $CONTAINER cat /var/log/apache2/error.log > "$RUNLOGDIR/$LABEL.apache.log" 2>&1
+  docker exec -u root $CONTAINER cat /var/log/ampache/ampache-test.log > "$RUNLOGDIR/$LABEL.ampache.log" 2>&1
+  LABELS="$LABELS $LABEL"
+}
 
 cd $AMPACHEDIR/python/ || exit 1
 if [ "$BRANCH" != "0" ]; then
-  reset_database
-  echo "START $BRANCH"
-  python3 ./build_all8.py $BRANCH
-  echo "DONE $BRANCH"
+  run_version "$BRANCH" $BRANCH
 else
-  reset_database
-  echo "START 8"
-  python3 ./build_all8.py 8
-  echo "DONE 8"
-  reset_database
-  echo "START 6"
-  python3 ./build_all8.py 6
-  echo "DONE 6"
-
-  reset_database
-  echo "START 5"
-  python3 ./build_all8.py 5
-  echo "DONE 5"
-
-  reset_database
-  echo "START 4"
-  python3 ./build_all8.py 4
-  echo "DONE 4"
-
-  reset_database
-  echo "START 3"
-  python3 ./build_all8.py 3
-  echo "DONE 3"
-
-  reset_database
-  echo "START Subsonic"
-  python3 ./build_all8.py s
-  echo "DONE Subsonic"
-
-  reset_database
-  echo "START OpenSubsonic"
-  python3 ./build_all8.py o
-  echo "DONE OpenSubsonic"
+  run_version API8 8
+  run_version API6 6
+  run_version API5 5
+  run_version API4 4
+  run_version API3 3
+  run_version Subsonic s
+  run_version OpenSubsonic o
 fi
 
+# leave the database in the seeded state
 reset_database
 
+for LABEL in $LABELS; do
+  echo
+  echo "===== $LABEL: DOCKER APACHE ERRORS LOG ====="
+  cat "$RUNLOGDIR/$LABEL.apache.log"
+  echo
+  echo "===== $LABEL: DOCKER Ampache log errors ====="
+  grep Error "$RUNLOGDIR/$LABEL.ampache.log"
+done
 echo
-echo "DOCKER APACHE ERRORS LOG"
-docker exec -u root -it ampache-test-ampachetest-1 cat /var/log/apache2/error.log
-
-echo
-echo "DOCKER Ampache log errors"
-docker exec -u root -it ampache-test-ampachetest-1 cat /var/log/ampache/ampache-test.log | grep Error
+echo "full logs per version are in $RUNLOGDIR"
 
 ### Update test sql
 #mysql -u root ampachetest < $AMPACHEDIR/ampache-test/docker/data/sql/ampache-test.sql
 #docker exec ampache-test-ampachetest-1 sh -c "php /var/www/html/bin/cli admin:updateDatabase -e"
 #mysqldump -u root ampachetest > $AMPACHEDIR/ampache-test/docker/data/sql/ampache-test.sql
 
-cat $AMPACHEDIR/ampache-test/docker/log/apache2/error.log
 # go home
 cd $AMPACHEDIR
 
